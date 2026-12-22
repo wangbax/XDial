@@ -66,6 +66,14 @@ struct LineDiagnosticsView: View {
 
 #endif
 
+private var diagnosticDetail: some ShapeStyle {
+    #if XDIAL_LOCAL
+    XDialPalette.textSecondary
+    #else
+    HierarchicalShapeStyle.secondary
+    #endif
+}
+
 struct ServiceComparison<Source: LineDiagnosticsSource>: View {
     @ObservedObject var state: Source
     @State private var selection = ""
@@ -107,22 +115,28 @@ struct ServiceComparison<Source: LineDiagnosticsSource>: View {
                     Text(state.tr("HTTPS 目标", "HTTPS host"))
                     Text(state.tr("直连", "Direct"))
                     Text(selected?.name ?? "—").lineLimit(1).truncationMode(.middle)
-                }.font(.caption).foregroundStyle(.secondary)
+                }.font(.caption).foregroundStyle(diagnosticDetail)
                 Divider()
                 ForEach(targets, id: \.1) { label, host in
                     GridRow {
                         Text(label).fontWeight(.medium)
-                        Text(host).font(.caption).foregroundStyle(.secondary)
+                        Text(host).font(.caption).foregroundStyle(diagnosticDetail)
                         reading(host, direct.id)
                         reading(host, selection)
                     }
                 }
             }
-            .padding(14).background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 9))
+            .padding(14)
+            #if XDIAL_LOCAL
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .localSurface()
+            #else
+            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 9))
+            #endif
             Text(state.tr(
                 "逐项发送不带账号信息的 HTTPS HEAD 请求，每次最多 5 秒。耗时包括建立连接和等待响应头。收到错误状态码也会计时，不能代表模型可用或生成速度。",
                 "Each HTTPS HEAD request has a 5 s timeout and sends no service credentials. Times include connection and response headers, even for HTTP errors. They do not measure model access or generation speed."
-            )).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            )).font(.caption).foregroundStyle(diagnosticDetail).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
         .onAppear { selection = choices.first(where: { $0.type == "socks" })?.id ?? choices.first?.id ?? "" }
@@ -202,7 +216,7 @@ struct ConnectionHistory<Source: LineDiagnosticsSource>: View {
             Text(state.tr(
                 "仅在此页打开时记录最近 40 条，离开后清空。规则编号来自 sing-box。TCP 显示建连耗时，UDP 仅显示路由。线路组显示路由时的选中成员。",
                 "Only the last 40 entries are kept while this view is open. Rule numbers come from sing-box. TCP shows dial time, UDP shows routing only. Groups show the selection at routing time."
-            )).font(.caption).foregroundStyle(.secondary)
+            )).font(.caption).foregroundStyle(diagnosticDetail)
         }
         .task(id: transaction) {
             rows = []

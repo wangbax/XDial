@@ -6,7 +6,14 @@ make libbox-macos-xcframework
 app="build/XDial Local.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp macos/Local/Info.plist "$app/Contents/"
-cp macos/AppIcon.icns "$app/Contents/Resources/"
+
+# Render the local palette without replacing the regular app's tracked icons.
+icons="build/local-icons"
+mkdir -p "$icons"
+xcrun swiftc -D XDIAL_LOCAL macos/Sources/XDial/{XDialBrandPalette,AppIcon,RotaryDial}.swift \
+    ios/XDialShared/DialGlyph.swift scripts/generate-macos-app-icon/main.swift -o "$icons/generate"
+"$icons/generate" "$icons/AppIcon.iconset"
+iconutil -c icns "$icons/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 
 # The menu-bar host stays alive when the dashboard's Dock icon goes away.
 dock="$app/Contents/Helpers/XDial Settings UI.app"
@@ -18,7 +25,8 @@ plutil -replace CFBundleIdentifier -string "$host_id.settings-ui" "$plist"
 plutil -replace CFBundleExecutable -string XDialLocalDock "$plist"
 plutil -replace CFBundleIconFile -string SettingsDockIcon "$plist"
 plutil -replace LSUIElement -bool false "$plist"
-cp macos/SettingsDockIcon.icns "$dock/Contents/Resources/"
+"$icons/generate" "$icons/SettingsDockIcon.iconset" --dock
+iconutil -c icns "$icons/SettingsDockIcon.iconset" -o "$dock/Contents/Resources/SettingsDockIcon.icns"
 swiftc -O -target "$(uname -m)-apple-macos15.0" \
     macos/Local/LocalBuildIdentity.swift macos/Sources/XDial/SettingsDockProxyProtocol.swift \
     macos/SettingsDockUI/main.swift -o "$dock/Contents/MacOS/XDialLocalDock"
