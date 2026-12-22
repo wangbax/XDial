@@ -7,6 +7,23 @@ app="build/XDial Local.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp macos/Local/Info.plist "$app/Contents/"
 cp macos/AppIcon.icns "$app/Contents/Resources/"
+
+# The menu-bar host stays alive when the dashboard's Dock icon goes away.
+dock="$app/Contents/Helpers/XDial Settings UI.app"
+mkdir -p "$dock/Contents/MacOS" "$dock/Contents/Resources"
+plist="$dock/Contents/Info.plist"
+cp macos/Local/Info.plist "$plist"
+host_id=$(plutil -extract CFBundleIdentifier raw "$plist")
+plutil -replace CFBundleIdentifier -string "$host_id.settings-ui" "$plist"
+plutil -replace CFBundleExecutable -string XDialLocalDock "$plist"
+plutil -replace CFBundleIconFile -string SettingsDockIcon "$plist"
+plutil -replace LSUIElement -bool false "$plist"
+cp macos/SettingsDockIcon.icns "$dock/Contents/Resources/"
+swiftc -O -target "$(uname -m)-apple-macos15.0" \
+    macos/Local/LocalBuildIdentity.swift macos/Sources/XDial/SettingsDockProxyProtocol.swift \
+    macos/SettingsDockUI/main.swift -o "$dock/Contents/MacOS/XDialLocalDock"
+codesign --force --sign - --timestamp=none "$dock"
+
 swiftc -O -target "$(uname -m)-apple-macos15.0" -D XDIAL_LOCAL \
     -F build/frameworks/macos/Libbox.xcframework/macos-arm64_x86_64 \
     -framework Libbox -framework Foundation -framework Security \
@@ -15,6 +32,7 @@ swiftc -O -target "$(uname -m)-apple-macos15.0" -D XDIAL_LOCAL \
     macos/Shared/{JSONValue,ProviderDiagnosticsIPC,LineAddressFamily}.swift \
     apple/Home/ScenarioSelectionPolicy.swift \
     macos/Sources/XDial/{Models,XDialPalette,XDialBrandPalette,RotaryDial}.swift \
+    macos/Sources/XDial/{ApplicationLaunchPolicy,SettingsDockProxyProtocol,SettingsDockProxyCoordinator}.swift \
     macos/Sources/XDial/{StandaloneLineLatencyService,SettingsSearchField,LineDiagnosticsView}.swift \
     macos/Local/*.swift -o "$app/Contents/MacOS/XDialLocal"
 codesign --force --sign - --timestamp=none "$app"
