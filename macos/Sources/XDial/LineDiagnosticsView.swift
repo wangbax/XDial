@@ -1,5 +1,38 @@
 import SwiftUI
 
+@MainActor
+protocol LineDiagnosticsSource: ObservableObject {
+    var diagnosticLines: [Line] { get }
+    var diagnosticTransaction: String? { get }
+    func tr(_ zh: String, _ en: String) -> String
+    func allowDiagnosticsProbe() -> Bool
+    func diagnosticConnections(transactionID: String, enabled: Bool) async throws -> [ProviderConnectionEntry]
+    func diagnosticLineName(_ id: String) -> String?
+    func diagnosticRuleName(_ entry: ProviderConnectionEntry) -> String?
+}
+
+#if !XDIAL_LOCAL
+extension AppState: LineDiagnosticsSource {
+    var diagnosticLines: [Line] { editingRecord.profile.lines }
+    var diagnosticTransaction: String? { isConnected ? engine.connectionReport?.transactionID : nil }
+
+    func allowDiagnosticsProbe() -> Bool {
+        guard dataUseNoticeAccepted else { presentDataUseNotice(); return false }
+        return true
+    }
+
+    func diagnosticConnections(transactionID: String, enabled: Bool) async throws -> [ProviderConnectionEntry] {
+        try await TransparentProxyManager.shared.connectionLog(transactionID: transactionID, enabled: enabled)
+    }
+
+    func diagnosticLineName(_ id: String) -> String? { configurationCatalog.line(id)?.name }
+
+    func diagnosticRuleName(_ entry: ProviderConnectionEntry) -> String? {
+        guard let tag = entry.ruleSet, tag.hasPrefix("ruleset-") else { return nil }
+        return configurationCatalog.rule(String(tag.dropFirst("ruleset-".count)))?.name
+    }
+}
+
 enum LineDiagnosticsTab: String, Identifiable {
     case latency, log
     var id: String { rawValue }
@@ -31,13 +64,15 @@ struct LineDiagnosticsView: View {
     }
 }
 
-private struct ServiceComparison: View {
-    @ObservedObject var state: AppState
+#endif
+
+struct ServiceComparison<Source: LineDiagnosticsSource>: View {
+    @ObservedObject var state: Source
     @State private var selection = ""
     @State private var job: Task<Void, Never>?
     @State private var results: [String: String] = [:]
 
-    private static let targets = [
+    private let targets = [
         ("OpenAI", "api.openai.com"),
         ("ChatGPT", "chatgpt.com"),
         ("Gemini", "generativelanguage.googleapis.com"),
@@ -45,7 +80,7 @@ private struct ServiceComparison: View {
     ]
 
     private var choices: [Line] {
-        state.editingRecord.profile.lines.filter {
+        state.diagnosticLines.filter {
             $0.enabled && ["socks", "trojan", "shadowsocks", "vmess", "anytls"].contains($0.type)
         }
     }
@@ -74,7 +109,7 @@ private struct ServiceComparison: View {
                     Text(selected?.name ?? "—").lineLimit(1).truncationMode(.middle)
                 }.font(.caption).foregroundStyle(.secondary)
                 Divider()
-                ForEach(Self.targets, id: \.1) { label, host in
+                ForEach(targets, id: \.1) { label, host in
                     GridRow {
                         Text(label).fontWeight(.medium)
                         Text(host).font(.caption).foregroundStyle(.secondary)
@@ -106,11 +141,11 @@ private struct ServiceComparison: View {
     }
 
     private func start() {
-        guard state.dataUseNoticeAccepted else { state.presentDataUseNotice(); return }
+        guard state.allowDiagnosticsProbe() else { return }
         results.removeAll()
         let lines = [direct] + (selected.map { [$0] } ?? [])
         job = Task { @MainActor in
-            for (_, host) in Self.targets {
+            for (_, host) in targets {
                 for line in lines {
                     guard !Task.isCancelled else { return }
                     let key = host + "/" + line.id
@@ -125,13 +160,13 @@ private struct ServiceComparison: View {
     }
 }
 
-private struct ConnectionHistory: View {
-    @ObservedObject var state: AppState
+struct ConnectionHistory<Source: LineDiagnosticsSource>: View {
+    @ObservedObject var state: Source
     @State private var rows: [ProviderConnectionEntry] = []
     @State private var filter = ""
     @State private var failed = false
 
-    private var transaction: String? { state.isConnected ? state.engine.connectionReport?.transactionID : nil }
+    private var transaction: String? { state.diagnosticTransaction }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -173,10 +208,9 @@ private struct ConnectionHistory: View {
             rows = []
             failed = false
             guard let transaction else { return }
-            let manager = TransparentProxyManager.shared
             while !Task.isCancelled {
                 do {
-                    let snapshot = try await manager.connectionLog(transactionID: transaction, enabled: true)
+                    let snapshot = try await state.diagnosticConnections(transactionID: transaction, enabled: true)
                     if Task.isCancelled { break }
                     failed = false
                     rows = snapshot
@@ -186,21 +220,20 @@ private struct ConnectionHistory: View {
                 }
                 try? await Task.sleep(for: .seconds(1))
             }
-            _ = try? await manager.connectionLog(transactionID: transaction, enabled: false)
+            _ = try? await state.diagnosticConnections(transactionID: transaction, enabled: false)
         }
     }
 
     private func lineName(_ tag: String) -> String {
         if tag == "direct" { return state.tr("直连", "Direct") }
         for prefix in ["proxy-", "tailscale-"] where tag.hasPrefix(prefix) {
-            if let line = state.configurationCatalog.line(String(tag.dropFirst(prefix.count))) { return line.name }
+            if let name = state.diagnosticLineName(String(tag.dropFirst(prefix.count))) { return name }
         }
         return tag
     }
 
     private func ruleName(_ row: ProviderConnectionEntry) -> String {
-        if let tag = row.ruleSet, tag.hasPrefix("ruleset-"),
-           let rule = state.configurationCatalog.rule(String(tag.dropFirst("ruleset-".count))) { return rule.name }
+        if let name = state.diagnosticRuleName(row) { return name }
         if row.rule == 0 { return state.tr("默认", "Default") }
         return row.rule < 0 ? "—" : "#\(row.rule)"
     }
