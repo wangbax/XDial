@@ -116,7 +116,7 @@ func subscriptionNodeUsable(line config.Line) bool {
 		return false
 	}
 	switch line.Type {
-	case config.LineTypeTrojan, config.LineTypeShadowsocks, config.LineTypeVMess, config.LineTypeAnyTLS:
+	case config.LineTypeSOCKS, config.LineTypeTrojan, config.LineTypeShadowsocks, config.LineTypeVMess, config.LineTypeAnyTLS:
 		return config.LineHasUsableOutbound(&line)
 	default:
 		return false

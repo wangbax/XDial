@@ -8,6 +8,8 @@ enum ProviderDiagnosticsCommand: String, Codable {
     case beginRouteProbe = "begin-route-probe"
     case applicationAttributionSnapshot = "application-attribution-snapshot"
     case probeDirectCountry = "probe-direct-country"
+    case connectionLog = "connection-log"
+    case stopConnectionLog = "stop-connection-log"
     case trafficSnapshot = "traffic-snapshot"
 }
 
@@ -238,6 +240,19 @@ struct ProviderTrafficSnapshot: Codable, Equatable {
     }
 }
 
+struct ProviderConnectionEntry: Codable, Equatable, Identifiable {
+    let id: UInt64
+    let at: Int64
+    let host: String
+    let port: Int
+    let network: String
+    let rule: Int
+    let ruleSet: String?
+    let outbound: String
+    let result: String
+    let milliseconds: Int
+}
+
 struct ProviderLineLatency: Codable, Equatable {
     let lineID: String
     let milliseconds: Int?
@@ -260,6 +275,7 @@ struct ProviderDiagnosticsData: Codable, Equatable {
     let applicationAttribution:
         ProviderApplicationAttributionSnapshot?
     let directCountry: String?
+    let connections: [ProviderConnectionEntry]?
     let traffic: ProviderTrafficSnapshot?
 
     enum CodingKeys: String, CodingKey {
@@ -269,7 +285,7 @@ struct ProviderDiagnosticsData: Codable, Equatable {
         case begunRouteProbe = "begun_route_probe"
         case applicationAttribution = "application_attribution"
         case directCountry = "direct_country"
-        case traffic
+        case connections, traffic
     }
 
     init(
@@ -280,6 +296,7 @@ struct ProviderDiagnosticsData: Codable, Equatable {
         applicationAttribution:
             ProviderApplicationAttributionSnapshot? = nil,
         directCountry: String? = nil,
+        connections: [ProviderConnectionEntry]? = nil,
         traffic: ProviderTrafficSnapshot? = nil
     ) {
         self.lineLatencies = lineLatencies
@@ -288,6 +305,7 @@ struct ProviderDiagnosticsData: Codable, Equatable {
         self.begunRouteProbe = begunRouteProbe
         self.applicationAttribution = applicationAttribution
         self.directCountry = directCountry
+        self.connections = connections
         self.traffic = traffic
     }
 }
@@ -523,7 +541,7 @@ enum ProviderDiagnosticsCodec {
 
         var allowedKeys = baseKeys
         switch command {
-        case .probeDirectCountry, .applicationAttributionSnapshot, .trafficSnapshot, .lineLatencySnapshot:
+        case .connectionLog, .stopConnectionLog, .probeDirectCountry, .applicationAttributionSnapshot, .trafficSnapshot, .lineLatencySnapshot:
             break
         case .routingProbeSnapshot:
             allowedKeys.insert("probe_id")
@@ -556,7 +574,7 @@ enum ProviderDiagnosticsCodec {
             throw ProviderDiagnosticsCodecError.invalidRequest
         }
         switch request.cmd {
-        case .probeDirectCountry, .applicationAttributionSnapshot, .trafficSnapshot, .lineLatencySnapshot:
+        case .connectionLog, .stopConnectionLog, .probeDirectCountry, .applicationAttributionSnapshot, .trafficSnapshot, .lineLatencySnapshot:
             break
         case .routingProbeSnapshot:
             guard

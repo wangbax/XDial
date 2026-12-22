@@ -3173,6 +3173,7 @@ final class AppState: ObservableObject {
         // 先把所有 ASCII 字段做一次全角→半角清洗（兜底）
         for i in normalized.lines.indices {
             normalized.lines[i].vpnServer = normalized.lines[i].vpnServer.normalizedASCII()
+            normalized.lines[i].socksServer = normalized.lines[i].socksServer.normalizedASCII()
             normalized.lines[i].trojanServer = normalized.lines[i].trojanServer.normalizedASCII()
             normalized.lines[i].trojanSNI = normalized.lines[i].trojanSNI.normalizedASCII()
             normalized.lines[i].ssServer = normalized.lines[i].ssServer.normalizedASCII()

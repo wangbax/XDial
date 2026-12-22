@@ -84,7 +84,7 @@ enum ProfileDocumentService {
         guard !result.isEmpty else { throw ProfileLibraryError.invalid("无法复制配置") }
         return try JSONDecoder().decode(Profile.self, from: Data(result.utf8))
     }
-    static func read(content: String, url: String, profileID: String, nodesOnly: Bool = false) async throws -> Profile {
+    static func read(content: String, url: String, profileID: String, nodesOnly: Bool = false, aiSplit: Bool = false) async throws -> Profile {
         var input = content
         if !url.isEmpty {
             guard let source = URL(string: url), source.scheme == "https", source.host != nil else {
@@ -117,7 +117,7 @@ enum ProfileDocumentService {
         guard !input.isEmpty, input.utf8.count <= 4 * 1024 * 1024 else { throw ProfileLibraryError.invalid("配置为空或超过 4 MiB") }
         let text = input
         return try await Task.detached(priority: .userInitiated) {
-            try importDocument(text, profileID: profileID, nodesOnly: nodesOnly)
+            try importDocument(text, profileID: profileID, nodesOnly: nodesOnly, aiSplit: aiSplit)
         }.value
     }
 
@@ -137,9 +137,9 @@ enum ProfileDocumentService {
             source: source, lineID: lineID, profileID: profileID, state: state)
     }
 
-    static func importDocument(_ text: String, profileID: String, nodesOnly: Bool = false) throws -> Profile {
+    static func importDocument(_ text: String, profileID: String, nodesOnly: Bool = false, aiSplit: Bool = false) throws -> Profile {
         var error: NSError?
-        let result = LibboxImportProfile(text, "auto", profileID, nodesOnly, &error)
+        let result = LibboxImportProfile(text, aiSplit ? "ai-split" : "auto", profileID, nodesOnly, &error)
         if let error { throw error }
         guard !result.isEmpty else { throw ProfileLibraryError.invalid("无法解析配置") }
         return try JSONDecoder().decode(Profile.self, from: Data(result.utf8))

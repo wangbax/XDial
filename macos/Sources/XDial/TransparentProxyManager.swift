@@ -889,6 +889,21 @@ final class TransparentProxyManager: NSObject, OSSystemExtensionRequestDelegate 
         }
     }
 
+    func connectionLog(transactionID: String, enabled: Bool) async throws -> [ProviderConnectionEntry] {
+        let request = ProviderDiagnosticsRequest(cmd: enabled ? .connectionLog : .stopConnectionLog,
+                                                 transactionID: transactionID)
+        return try await withCheckedThrowingContinuation { continuation in
+            sendProviderDiagnostics(request, timeout: 3) { result in
+                continuation.resume(with: result.flatMap { data -> Result<[ProviderConnectionEntry], Error> in
+                    guard let rows = data.connections else {
+                        return .failure(ProviderDiagnosticsHostError.payloadMismatch)
+                    }
+                    return .success(rows)
+                })
+            }
+        }
+    }
+
     func trafficSnapshot(
         transactionID: String,
         completion: @escaping (

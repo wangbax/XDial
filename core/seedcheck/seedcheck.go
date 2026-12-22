@@ -377,6 +377,7 @@ var (
 	mobileProfileKeys  = keySet("lines", "rule_sets", "scenarios", "subscriptions", "active_scenario_id", "tailscale")
 	mobileRequiredKeys = []string{"lines", "rule_sets", "subscriptions", "scenarios", "active_scenario_id"}
 	mobileLineKeys     = keySet("id", "name", "type", "enabled", "verified", "allow_insecure",
+		"socks_server", "socks_port", "socks_username", "socks_password",
 		"vpn_server", "vpn_username", "vpn_password", "trojan_server", "trojan_port", "trojan_password", "trojan_sni",
 		"ss_server", "ss_port", "ss_method", "ss_password", "vmess_server", "vmess_port", "vmess_uuid", "vmess_alt_id",
 		"tailscale_exit_node", "tailscale_magic_dns", "tailscale_authenticated")
@@ -643,6 +644,7 @@ func sorted(values []string) []string {
 // withoutSecrets clears the user's account fields before a line is serialized,
 // so credentials never reach a fingerprint that the tool prints or compares.
 func withoutSecrets(line config.Line) config.Line {
+	line.SOCKSUsername, line.SOCKSPassword = "", ""
 	line.VPNUsername, line.VPNPassword, line.TrojanPassword, line.SSPass = "", "", "", ""
 	line.VMessUUID, line.AnyTLSPassword, line.TailscaleAuthKey = "", "", ""
 	return line

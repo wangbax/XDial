@@ -2099,6 +2099,12 @@ final class EmbeddedSingBoxRuntime {
         return raw
     }
 
+    func connectionLog(transactionID: String, enabled: Bool) throws -> [ProviderConnectionEntry] {
+        guard let engine = currentEngine() else { throw RuntimeError.diagnosticsUnavailable }
+        let raw = engine.connectionLog(transactionID, enabled: enabled)
+        return try JSONDecoder().decode([ProviderConnectionEntry].self, from: Data(raw.utf8))
+    }
+
     func lineLatencySnapshot(session: Session) throws -> [ProviderLineLatency] {
         guard let engine = currentEngine() else { throw RuntimeError.diagnosticsUnavailable }
         let catalog = String(decoding: try JSONEncoder().encode(session.lineOutbounds), as: UTF8.self)

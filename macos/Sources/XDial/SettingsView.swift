@@ -546,6 +546,7 @@ struct SettingsView: View {
 struct LinesTab: View {
     var groupsOnly = false
     @EnvironmentObject var state: AppState
+    @State private var diagnostics: LineDiagnosticsTab?
     @State private var showAddSub = false
     @State private var showCloudHostSetup = false
     @State private var draggedItem: SettingsReorderItem?
@@ -565,6 +566,10 @@ struct LinesTab: View {
         VStack(spacing: 0) {
             HStack {
                 SettingsSearchField(groupsOnly ? state.tr("搜索线路组", "Search line groups") : state.tr("搜索线路", "Search lines"), text: $searchText)
+                if !groupsOnly {
+                    Button(state.tr("AI 测速", "AI latency")) { diagnostics = .latency }
+                    Button(state.tr("连接日志", "Connections")) { diagnostics = .log }
+                }
                 LineLatencyBatchButton(store: state.lineLatencies, lines: visibleLines, profileID: ProfileLibrary.configurationID, control: .catalog(groupsOnly: groupsOnly))
                 Text("\(visibleLines.count)")
                     .font(.caption).foregroundStyle(.secondary)
@@ -615,6 +620,7 @@ struct LinesTab: View {
                     lineTypeButton(state.tr("添加线路组", "Add Line Group"), type: "urltest", icon: "plus")
                 } else {
                     Menu {
+                        lineTypeButton("SOCKS5", type: "socks", icon: "network")
                         lineTypeButton("AnyConnect", type: "vpn", icon: "lock.shield")
                         lineTypeButton(
                             "Trojan",
@@ -658,6 +664,9 @@ struct LinesTab: View {
                 }
             }
         }
+        .sheet(item: $diagnostics) { tab in
+            LineDiagnosticsView(state: state, tab: tab)
+        }
         .sheet(isPresented: $showCloudHostSetup) {
             MacCloudHostSetupSheet(state: state)
         }
@@ -680,6 +689,7 @@ struct LinesTab: View {
         let name: String
         switch type {
         case "vpn": name = "AnyConnect"
+        case "socks": name = "SOCKS5 节点"
         case "trojan": name = "Trojan 节点"
         case "shadowsocks": name = "SS 节点"
         case "vmess": name = "VMess 节点"
@@ -1049,6 +1059,18 @@ struct LineRow: View {
             field("用户名", $line.vpnUsername, credential: true)
             secureField("密码", $line.vpnPassword)
             insecureToggle
+        case "socks":
+            field("服务器", $line.socksServer, placeholder: "proxy.example.com")
+            boundedIntField("端口", $line.socksPort, range: 1...65535)
+            field("用户名", $line.socksUsername, credential: true)
+            secureField("密码", $line.socksPassword)
+            if line.socksUsername.isEmpty != line.socksPassword.isEmpty ||
+                line.socksUsername.utf8.count > 255 || line.socksPassword.utf8.count > 255 {
+                Text("用户名和密码须同时填写，每项最多 255 字节。").font(.caption).foregroundStyle(XDialPalette.danger)
+            } else {
+                Text("无需认证时两项都留空。SOCKS5 本身不加密，请仅使用可信网络。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         case "trojan":
             field("服务器", $line.trojanServer)
             intField("端口", $line.trojanPort)
@@ -3064,6 +3086,10 @@ private func lineBriefInfo(_ line: Line, state: AppState, net: NetworkInfo) -> S
         return state.tr("登录状态未检查", "Sign-in status not checked")
     case "vpn":
         return line.vpnServer
+    case "socks":
+        guard !line.socksServer.isEmpty else { return "" }
+        let host = line.socksServer.contains(":") ? "[\(line.socksServer)]" : line.socksServer
+        return "\(host):\(line.socksPort)"
     case "trojan":
         guard !line.trojanServer.isEmpty else { return "" }
         return "\(line.trojanServer):\(line.trojanPort)"
@@ -3087,6 +3113,7 @@ private func lineTypeLabel(_ line: Line) -> String {
     switch line.type {
     case "direct": return "直连"
     case "vpn": return "AnyConnect"
+    case "socks": return "SOCKS5"
     case "trojan": return "Trojan"
     case "shadowsocks": return "SS"
     case "vmess": return "VMess"

@@ -169,6 +169,7 @@ type Libbox struct {
 	activeTUN   *tunInboundSpec
 	// traffic 是跨 Box 代共享的全线路累计流量，见 traffic_counter.go。
 	traffic               trafficCounter
+	connections           connectionLog
 	stateLocks            []*os.File
 	anyConnectDiagnostics stdjson.RawMessage
 	lastBridgeStats       engine.VPNBridgeStats
@@ -1839,7 +1840,7 @@ func (l *Libbox) coldStart(
 			if startErr != nil {
 				startErr = fmt.Errorf("construct sing-box: %w", startErr)
 			} else {
-				instance.Router().AppendTracker(&l.traffic)
+				instance.Router().AppendTracker(&loggedTraffic{&l.traffic, &l.connections, instance})
 				if debugRoutingProbeEnabled {
 					routingProbe = newRoutingProbeTracker()
 					instance.Router().AppendTracker(routingProbe)
@@ -2582,7 +2583,7 @@ func (l *Libbox) prepareSwitchContext(
 			if err != nil {
 				err = fmt.Errorf("construct switch sing-box: %w", err)
 			} else {
-				instance.Router().AppendTracker(&l.traffic)
+				instance.Router().AppendTracker(&loggedTraffic{&l.traffic, &l.connections, instance})
 				var routingProbe *routingProbeTracker
 				if debugRoutingProbeEnabled {
 					routingProbe = newRoutingProbeTracker()
@@ -3943,6 +3944,9 @@ func (l *Libbox) detachRunningLocked() (
 	[]lineRuntimeCapability,
 	*packetIngress,
 ) {
+	l.connections.mu.Lock()
+	l.connections.resetLocked()
+	l.connections.mu.Unlock()
 	ingress := l.packetIngress
 	l.packetIngress = nil
 	if ingress != nil {

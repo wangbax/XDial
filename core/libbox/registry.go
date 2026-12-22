@@ -62,6 +62,7 @@ func outboundRegistry() *outbound.Registry {
 	direct.RegisterOutbound(registry)
 	group.RegisterSelector(registry)
 	group.RegisterURLTest(registry)
+	socks.RegisterOutbound(registry)
 	trojan.RegisterOutbound(registry)
 	shadowsocks.RegisterOutbound(registry)
 	vmess.RegisterOutbound(registry)

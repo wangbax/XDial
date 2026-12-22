@@ -21,10 +21,27 @@ func ImportProfile(content, format, namespace string, nodesOnly bool) (string, e
 // importProfileDocument lets the caller own how referenced rule sources are
 // downloaded; expand runs only for non-native, non-nodes-only documents.
 func importProfileDocument(content, format, namespace string, nodesOnly bool, expand func(*subscription.ParseResult) error) (string, error) {
+	content = strings.TrimPrefix(content, "\uFEFF")
+	aiSplit := format == "ai-split"
+	if aiSplit {
+		if !nodesOnly {
+			return "", fmt.Errorf("AI 分流只适用于仅导入线路")
+		}
+		format = "auto"
+	}
 	var root map[string]json.RawMessage
 	var profile *config.Profile
 	var err error
-	if json.Unmarshal([]byte(content), &root) == nil && (root["outbounds"] != nil || root["lines"] != nil || root["xdial"] != nil) {
+	_ = json.Unmarshal([]byte(content), &root)
+	if nodes, recognized, parseErr := subscription.V2RaySOCKSNodes(root["outbounds"]); recognized {
+		if parseErr != nil {
+			return "", parseErr
+		}
+		if !nodesOnly {
+			return "", fmt.Errorf("v2rayN / Xray 仅支持导入 SOCKS5 节点，请勾选「仅导入线路」。原路由、DNS 和其他协议不会导入")
+		}
+		profile, err = config.ImportSubscriptionProfile(namespace, nodes, nil, nil, true)
+	} else if root["outbounds"] != nil || root["lines"] != nil || root["xdial"] != nil {
 		if nodesOnly {
 			delete(root, "route")
 			delete(root, "xdial")
@@ -39,6 +56,9 @@ func importProfileDocument(content, format, namespace string, nodesOnly bool, ex
 			var retained []map[string]interface{}
 			var tags []string
 			for _, outbound := range outbounds {
+				if aiSplit && outbound["type"] == "direct" {
+					continue
+				}
 				if outbound["type"] == "selector" || outbound["type"] == "urltest" {
 					continue
 				}
@@ -76,6 +96,11 @@ func importProfileDocument(content, format, namespace string, nodesOnly bool, ex
 	if err != nil {
 		return "", err
 	}
+	if aiSplit {
+		if err := config.UseAISplitScenario(profile); err != nil {
+			return "", err
+		}
+	}
 	if err := validateProfileNativeOptions(profile); err != nil {
 		return "", err
 	}
@@ -107,7 +132,7 @@ func redactDocumentSecrets(value interface{}) {
 	case map[string]interface{}:
 		for key, child := range value {
 			lower := strings.ToLower(key)
-			if strings.Contains(lower, "password") || strings.Contains(lower, "private_key") || strings.Contains(lower, "auth_key") || strings.Contains(lower, "token") || lower == "key" || lower == "key_path" || lower == "certificate" || lower == "certificate_path" || lower == "headers" || lower == "username" || lower == "uuid" || lower == "vmess_uuid" {
+			if strings.Contains(lower, "password") || strings.Contains(lower, "private_key") || strings.Contains(lower, "auth_key") || strings.Contains(lower, "token") || lower == "key" || lower == "key_path" || lower == "certificate" || lower == "certificate_path" || lower == "headers" || lower == "username" || lower == "socks_username" || lower == "uuid" || lower == "vmess_uuid" {
 				switch child.(type) {
 				case map[string]interface{}:
 					value[key] = map[string]interface{}{}

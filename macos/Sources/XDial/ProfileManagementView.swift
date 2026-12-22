@@ -340,6 +340,7 @@ struct ProfileManagementSheet: View {
     @State private var fetchLineID = "direct"
     @State private var acknowledgedWarnings = false
     @State private var task: Task<Void, Never>?
+    @State private var aiSplit = false
     @State private var newID = UUID().uuidString.lowercased()
 
     private var imports: Bool { action == .file || action == .subscription }
@@ -375,13 +376,22 @@ struct ProfileManagementSheet: View {
                     }
                 }
                 if action == .file {
+                    Text("支持 v2rayN / Xray 的 config.json 和 SOCKS5 分享链接文本。Xray 仅提取普通 SOCKS5 出站，请勾选「仅导入线路」。")
+                        .font(.caption).foregroundStyle(.secondary)
                     HStack {
-                        Button("选择配置文件…", action: chooseFile)
+                        Button("选择配置文件…", action: chooseFile).disabled(busy)
                         Text(fileName).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
                     }
                 }
                 if action == .empty { Text("创建一份独立的线路和规则来源。随后可在全局线路组和场景中使用这些资源。").font(.caption).foregroundStyle(.secondary) }
-                if action == .file || action == .subscription { Toggle("仅导入线路，另建默认场景", isOn: $nodesOnly).font(.caption) }
+                if action == .file || action == .subscription { Toggle("仅导入线路，另建默认场景", isOn: $nodesOnly).font(.caption).disabled(busy) }
+                if action == .file && nodesOnly {
+                    Toggle("创建 AI 分流场景", isOn: $aiSplit).font(.caption).disabled(busy)
+                    if aiSplit {
+                        Text("Gemini 和 Claude 使用导入的线路，OpenAI、ChatGPT 和其他流量直连。可在「场景」中修改。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 if let preview {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("\(preview.lines.count) 条线路 · \(preview.ruleSets.count) 个规则集 · \(preview.scenarios.count) 个场景")
@@ -411,7 +421,8 @@ struct ProfileManagementSheet: View {
             interval = record.source?.refreshInterval ?? 86400
         }
         .onChange(of: url) { preview = nil }
-        .onChange(of: nodesOnly) { preview = nil }
+        .onChange(of: nodesOnly) { preview = nil; aiSplit = false }
+        .onChange(of: aiSplit) { preview = nil }
         .onChange(of: fetchLineID) { preview = nil }
         .onDisappear { task?.cancel() }
     }
@@ -491,7 +502,7 @@ struct ProfileManagementSheet: View {
                             source: pendingSource, profileID: newID, state: state)
                     } else {
                         parsed = try await ProfileDocumentService.read(content: fileContents,
-                            url: "", profileID: newID, nodesOnly: nodesOnly)
+                            url: "", profileID: newID, nodesOnly: nodesOnly, aiSplit: aiSplit)
                     }
                     try Task.checkCancellation()
                     acknowledgedWarnings = false

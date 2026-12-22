@@ -12,6 +12,7 @@ const (
 	LineTypeSelector    LineType = "selector"
 	LineTypeURLTest     LineType = "urltest"
 	LineTypeVPN         LineType = "vpn"
+	LineTypeSOCKS       LineType = "socks"
 	LineTypeTrojan      LineType = "trojan"
 	LineTypeShadowsocks LineType = "shadowsocks"
 	LineTypeVMess       LineType = "vmess"
@@ -38,6 +39,12 @@ type Line struct {
 	VPNServer   string `json:"vpn_server,omitempty"`
 	VPNUsername string `json:"vpn_username,omitempty"`
 	VPNPassword string `json:"vpn_password,omitempty"`
+
+	// SOCKS5 outbound. Empty credentials select anonymous authentication.
+	SOCKSServer   string `json:"socks_server,omitempty"`
+	SOCKSPort     int    `json:"socks_port,omitempty"`
+	SOCKSUsername string `json:"socks_username,omitempty"`
+	SOCKSPassword string `json:"socks_password,omitempty"`
 
 	// Trojan
 	TrojanServer   string `json:"trojan_server,omitempty"`

@@ -14,7 +14,7 @@ func standaloneCandidate(l *config.Line) bool {
 	switch l.Type {
 	case config.LineTypeDirect:
 		return true
-	case config.LineTypeTrojan, config.LineTypeShadowsocks, config.LineTypeVMess, config.LineTypeAnyTLS:
+	case config.LineTypeSOCKS, config.LineTypeTrojan, config.LineTypeShadowsocks, config.LineTypeVMess, config.LineTypeAnyTLS:
 		return config.LineOutbound(l) != nil
 	}
 	return false
