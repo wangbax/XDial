@@ -647,15 +647,7 @@ class DelegatedDecisionTests(TestCase):
     WAIT = f"<!-- xdial-review head={SHA_A} base=main kind=product verdict=needs_maintainer -->"
     OLD = "2020-01-01T00:00:00Z"
 
-    MERGE_BASE = "d" * 40
-
-    def _run(self, command, pr, *, config=None, admins=("review-bot",), entries=None, posted=None, files=None):
-        def text(repo, sha, path):
-            before, after = (files or {})[path]
-            if after is None:
-                raise scan.CommandError("cannot read file")
-            return before if sha == self.MERGE_BASE else after
-
+    def _run(self, command, pr, *, config=None, admins=("review-bot",), entries=None, posted=None):
         def gh(cmd, *, stdin_text=None, timeout=None):
             if posted is not None:
                 posted.append(json.loads(stdin_text) if stdin_text else cmd)
@@ -669,8 +661,6 @@ class DelegatedDecisionTests(TestCase):
             mock.patch.object(scan, "fetch_branch_rules_state", return_value=(_xdial_main_rules(), False)),
             mock.patch.object(scan, "fetch_commit_changed_entries",
                               return_value=(entries or [{"filename": "ARCHITECTURE.md"}], False)),
-            mock.patch.object(scan, "fetch_merge_base", return_value=self.MERGE_BASE),
-            mock.patch.object(scan, "fetch_file_text", side_effect=text),
             mock.patch.object(scan, "fetch_commit_changed_files",
                               return_value=(scan.extract_changed_paths(entries or [{"filename": "tool.py"}]), False)),
             mock.patch.object(scan, "fetch_action_required_runs",
@@ -724,49 +714,19 @@ class DelegatedDecisionTests(TestCase):
                 with self.assertRaisesRegex(scan.CommandError, message):
                     self._approve(_make_pr(**{"pushed_at": self.OLD, **pr_args}), posted=posted, **run_args)
                 self.assertEqual(posted, [])
-        nested = "  com.apple.developer.networking.networkextension:\n"
-        project = lambda before, after: {"ios/project.yml": (before, after)}
-        for name, entries, files, message in (
-            ("team", [{"filename": "ios/project.yml", "status": "modified"}],
-             project("    DEVELOPMENT_TEAM: A\n", "    DEVELOPMENT_TEAM: B\n"), "signing identity"),
-            ("entitlement nested under an unchanged key", [{"filename": "ios/project.yml", "status": "modified"}],
-             project(nested + "    - packet-tunnel-provider\n", nested + "    - packet-tunnel-provider\n    - dns-proxy\n"),
-             "signing identity"),
-            ("renamed", [{"filename": "ios/project.yml", "status": "renamed", "previous_filename": "ios/app.yml"}],
-             project("", ""), "signing identity"),
-            ("added with signing", [{"filename": "macos/store.yml", "status": "added"}],
-             {"macos/store.yml": ("", "    CODE_SIGN_IDENTITY: X\n")}, "signing identity"),
-            ("android package", [{"filename": "android/app/build.gradle", "status": "modified"}],
-             {"android/app/build.gradle": ('    applicationId "com.xd.a"\n', '    applicationId "com.xd.b"\n')},
-             "signing identity"),
-            ("android signing", [{"filename": "android/app/build.gradle", "status": "modified"}],
-             {"android/app/build.gradle": ("signingConfigs {\n    release {\n        storeFile file('a')\n    }\n}\n",
-                                           "signingConfigs {\n    release {\n        storeFile file('b')\n    }\n}\n")},
-             "signing identity"),
-            ("android permission", [{"filename": "android/app/src/main/AndroidManifest.xml", "status": "modified"}],
-             {"android/app/src/main/AndroidManifest.xml": (
-                 '<uses-permission android:name="A"/>\n', '<uses-permission android:name="A"/>\n<uses-permission android:name="B"/>\n')},
-             "signing identity"),
-            ("harmony bundle", [{"filename": "harmony/app/build-profile.json5", "status": "modified"}],
-             {"harmony/app/build-profile.json5": ('"bundleName": "com.a"\n', '"bundleName": "com.b"\n')},
-             "signing identity"),
-            ("unreadable", [{"filename": "ios/project.yml", "status": "modified"}],
-             {"ios/project.yml": ("x", None)}, "cannot read"),
-        ):
-            with self.subTest(name=name):
+        for path in ("ios/project.yml", "macos/store.yml", "ios/XDialIOS/Info.plist", "android/app/build.gradle",
+                     "android/app/src/main/AndroidManifest.xml", "harmony/app/AppScope/app.json5",
+                     "harmony/app/entry/src/main/module.json5", "harmony/app/build-profile.json5",
+                     "cmd/xdial-wintun/installer/setup.nsi", "macos/Config/Release.xcconfig"):
+            with self.subTest(path=path):
                 posted = []
-                with self.assertRaisesRegex(scan.CommandError, message):
-                    self._approve(_make_pr(pushed_at=self.OLD), entries=entries, files=files, posted=posted)
+                with self.assertRaisesRegex(scan.CommandError, "project and build configuration"):
+                    self._approve(_make_pr(pushed_at=self.OLD), entries=[{"filename": path, "status": "modified"}],
+                                  posted=posted)
                 self.assertEqual(posted, [])
-        ok_files = project("sources:\n  - A.swift\n" + nested + "    - packet-tunnel-provider\n",
-                           "sources:\n  - A.swift\n  - B.swift\n" + nested + "    - packet-tunnel-provider\n")
+        # Source code and ordinary scripts stay open to delegation.
         self.assertEqual(self._approve(_make_pr(pushed_at=self.OLD), posted=[],
-                                       entries=[{"filename": "ios/project.yml", "status": "modified"}], files=ok_files), 0)
-        gradle = "android/app/build.gradle"
-        ok_gradle = {gradle: ('android {\n    applicationId "com.xd.a"\n    minSdk 26\n}\ndependencies { x }\n',
-                              'android {\n    applicationId "com.xd.a"\n    minSdk 28\n}\ndependencies { x; y }\n')}
-        self.assertEqual(self._approve(_make_pr(pushed_at=self.OLD), posted=[],
-                                       entries=[{"filename": gradle, "status": "modified"}], files=ok_gradle), 0)
+                                       entries=[{"filename": "core/route/router.go", "status": "modified"}]), 0)
         for kind, extra in (("bug", []), ("aligned", []), ("product", ["--maintainer-confirmed"])):
             with self.subTest(kind=kind), self.assertRaisesRegex(scan.CommandError, "only applies"):
                 self._approve(_make_pr(pushed_at=self.OLD), *extra, kind=kind)
@@ -811,12 +771,12 @@ class DelegatedDecisionTests(TestCase):
         for path in ("ARCHITECTURE.md", "docs/agent/updates.md", "android/AndroidManifest.xml", "ios/project.yml",
                      "packaging/linux/install.sh", ".github/workflows/ci.yml"):
             self.assertFalse(scan.reserved_for_admin(path), path)
-        self.assertEqual(scan.signing_blocks("a:\n  b: 1\n  com.apple.x:\n    - p\n  c: 2\nteam: t\n"),
-                         [("com.apple.x:", "- p"), ("team: t",)])
-        self.assertNotEqual(scan.signing_blocks("    XDIAL_APP_GROUP: group.a\n"), scan.signing_blocks("    XDIAL_APP_GROUP: group.b\n"))
-        self.assertNotEqual(scan.signing_blocks("    XDIAL_SHARED_KEYCHAIN_GROUP: k.a\n"), scan.signing_blocks("    XDIAL_SHARED_KEYCHAIN_GROUP: k.b\n"))
-        self.assertEqual(scan.signing_blocks("entitlements:\n- a\n- b\nother: 1\r\n"), [("entitlements:", "- a", "- b")])
-        self.assertFalse(scan.changes_signing("o/r", "m", "h", {"filename": "core/sign.go", "status": "modified"}))
+        for path in ("ios/project.yml", "IOS/XDialIOS/Info.plist", "android/app/build.gradle", "harmony/app/AppScope/app.json5",
+                     "android/app/src/sideload/AndroidManifest.xml", "x/Debug.xcconfig", "installer/setup.nsi"):
+            self.assertTrue(scan.project_config_file(path), path)
+        for path in ("core/sign.go", "macos/Sources/XDial/App.swift", "scripts/build.sh", "docs/agent/updates.md",
+                     "android/app/src/main/java/App.kt"):
+            self.assertFalse(scan.project_config_file(path), path)
 
     def test_delegated_fork_ci_is_limited_to_colleagues_and_unreserved_paths(self):
         command = ["approve-fork-ci", "72", SHA_A, "--delegated-decision"]
@@ -831,10 +791,7 @@ class DelegatedDecisionTests(TestCase):
             ({}, {"entries": [{"filename": "scripts/pr-review/scan.py"}]}),
             ({"reviews": [_review(author="alice", state="CHANGES_REQUESTED")]}, {"admins": ("review-bot", "alice")}),
             ({"base_ref": "xdial-beta"}, {}),
-            ({}, {"entries": [{"filename": "ios/project.yml", "status": "modified"}],
-                  "files": {"ios/project.yml": ("    DEVELOPMENT_TEAM: A\n", "    DEVELOPMENT_TEAM: B\n")}}),
-            ({}, {"entries": [{"filename": "ios/project.yml", "status": "modified"}],
-                  "files": {"ios/project.yml": ("x", None)}}),
+            ({}, {"entries": [{"filename": "ios/project.yml", "status": "modified"}]}),
         ):
             posted = []
             with self.subTest(pr=pr_args, run=run_args), self.assertRaisesRegex(scan.CommandError, "delegated scope"):

@@ -2491,75 +2491,20 @@ def requires_manual_review(path: str) -> bool:
     )
 
 
-# Project and build files mix ordinary build settings with the signing identity, the package
-# identity and the permissions, which can sit on lines that never mention a keyword themselves.
-# This covers every platform's project files; ordinary build settings stay open to delegation.
-SIGNING_FILE_SUFFIXES = (
-    "project.yml", "store.yml", ".xcconfig", ".pbxproj", "info.plist",
-    "build.gradle", "build.gradle.kts", "gradle.properties", "androidmanifest.xml",
-    "build-profile.json5", ".nsi",
-)
-SIGNING_LINE_RE = re.compile(
-    r"code_?sign|team|provisioning|entitlement|capabilit|bundle_?(?:id|name)|application-groups|"
-    r"keychain-access|networkextension|com\.apple\.|app_?group|keychain_?group|"
-    r"application_?id|namespace|signing_?config|key_?store|store_?(?:file|password)|key_?(?:alias|password)|"
-    r"shared_?user_?id|package\s*=|uses-permission|<permission|thumbprint|signtool|publisher|certificate|"
-    r"certpath|profile\s*[\"']?\s*[:=]",
-    re.IGNORECASE,
-)
+# Project and build files carry the signing identity, package identity and permissions of every
+# platform, often on lines that name none of them. Rather than guess from the content, delegation
+# leaves the whole class to the administrator; the plain manual-review rules already list the
+# common names.
+PROJECT_CONFIG_NAMES = {
+    "project.yml", "store.yml", "info.plist", "build.gradle", "build.gradle.kts", "settings.gradle",
+    "gradle.properties", "androidmanifest.xml",
+}
+PROJECT_CONFIG_SUFFIXES = (".plist", ".xcconfig", ".pbxproj", ".gradle", ".gradle.kts", ".json5", ".nsi", ".nsh")
 
 
-def signing_file(entry: dict[str, Any]) -> bool:
-    return any(normalize_path(path).endswith(SIGNING_FILE_SUFFIXES) for path in extract_changed_paths([entry]))
-
-
-def signing_blocks(text: str) -> list[tuple[str, ...]]:
-    """Each signing-related line with everything nested under it, in file order."""
-    lines = text.replace("\r\n", "\n").split("\n")
-    blocks: list[tuple[str, ...]] = []
-    for index, line in enumerate(lines):
-        if not SIGNING_LINE_RE.search(line):
-            continue
-        indent = len(line) - len(line.lstrip())
-        item = line.lstrip().startswith("- ")
-        block = [line.strip()]
-        for nested in lines[index + 1:]:
-            if not nested.strip():
-                continue
-            depth = len(nested) - len(nested.lstrip())
-            if depth > indent or (depth == indent and not item and nested.lstrip().startswith("- ")):
-                block.append(nested.strip())
-            else:
-                break
-        blocks.append(tuple(block))
-    return blocks
-
-
-def fetch_file_text(repo: str, sha: str, path: str) -> str:
-    return run_gh(["api", "--hostname", "github.com", "-H", "Accept: application/vnd.github.raw+json",
-                   f"repos/{repo}/contents/{quote(path, safe='/')}?ref={quote(sha, safe='')}"])
-
-
-def fetch_merge_base(repo: str, base_sha: str, head_sha: str) -> str:
-    raw = run_gh(["api", "--hostname", "github.com",
-                  f"repos/{repo}/compare/{quote(base_sha, safe='')}...{quote(head_sha, safe='')}?per_page=1"])
-    sha = str((json.loads(raw).get("merge_base_commit") or {}).get("sha") or "")
-    if not re.fullmatch(r"[0-9a-f]{40}", sha):
-        raise CommandError("merge base cannot be verified")
-    return sha
-
-
-def changes_signing(repo: str, merge_base: str, head_sha: str, entry: dict[str, Any]) -> bool:
-    """True when a project file's signing identity or entitlements differ, or cannot be read."""
-    if not signing_file(entry):
-        return False
-    status = entry.get("status")
-    if status == "renamed":
-        return True
-    name = str(entry.get("filename") or "")
-    before = "" if status == "added" else fetch_file_text(repo, merge_base, name)
-    after = "" if status == "removed" else fetch_file_text(repo, head_sha, name)
-    return signing_blocks(before) != signing_blocks(after)
+def project_config_file(path: str) -> bool:
+    normalized = normalize_path(path)
+    return normalized.rsplit("/", 1)[-1] in PROJECT_CONFIG_NAMES or normalized.endswith(PROJECT_CONFIG_SUFFIXES)
 
 
 def check_auto_review_scope(repo: str, pr: dict[str, Any], *, delegated: bool = False) -> None:
@@ -2573,11 +2518,8 @@ def check_auto_review_scope(repo: str, pr: dict[str, Any], *, delegated: bool = 
     vetoed = reserved_for_admin if delegated else requires_manual_review
     if truncated or not paths or any(vetoed(path) for path in paths):
         raise CommandError("sensitive or incomplete changes require maintainer review")
-    signing = [entry for entry in entries if signing_file(entry)] if delegated else []
-    if signing:
-        merge_base = fetch_merge_base(repo, pr.get("baseRefOid") or "", pr["headRefOid"])
-        if any(changes_signing(repo, merge_base, pr["headRefOid"], entry) for entry in signing):
-            raise CommandError("signing identity changes require maintainer review")
+    if delegated and any(project_config_file(path) for path in paths):
+        raise CommandError("project and build configuration changes require maintainer review")
     if REVIEWABLE_WORKFLOW in paths:
         check_workflow_change(repo, base_sha=pr.get("baseRefOid") or "", head_sha=pr["headRefOid"], paths=paths)
 
@@ -2952,7 +2894,7 @@ def cmd_approve_fork_ci(args: argparse.Namespace) -> int:
                        or any(path == REVIEWABLE_WORKFLOW or reserved_for_admin(path) for path in changed_files))
             if not outside:
                 try:
-                    # Same target branch, reserved path and signing checks as the approval itself.
+                    # Same target branch, reserved path and project configuration checks as the approval itself.
                     check_auto_review_scope(args.repo, snapshot, delegated=True)
                 except CommandError:
                     outside = True
