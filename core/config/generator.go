@@ -1622,7 +1622,8 @@ const underlayFirstDNSTimeout = "2s"
 // earlier IP rule gives to another Line goes back to defaultRule. A rule that
 // cannot be evaluated here ends the search, because it may own the address.
 // Hand-written Direct CIDRs are not trusted: they usually describe private
-// ranges, and a forged private answer must not claim a public name.
+// ranges, and a forged private answer must not claim a public name. A no-resolve
+// list never causes a lookup, so it does not start one here either.
 //
 // directStrategy reports the address family a Direct Line is limited to. The
 // other family is answered empty, since Direct could not reach that address.
@@ -1666,7 +1667,7 @@ search:
 		}
 		downloadedIPs := ruleSet.Type == RuleSetTypeURL && ruleSet.RuntimeMatchKind == RuleSetMatchIP
 		if usesDirect(outTag) {
-			if !downloadedIPs || ruleSet.Invert {
+			if !downloadedIPs || ruleSet.Invert || ruleSet.NoResolve {
 				continue
 			}
 			tags := []string{sbRuleSetTag(ruleSet)}

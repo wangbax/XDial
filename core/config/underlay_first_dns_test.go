@@ -114,6 +114,8 @@ func TestUnderlayFirstDNSFollowsBindingOrder(t *testing.T) {
 			URL: "https://rules.example/special.srs", RuntimeMatchKind: RuleSetMatchIP},
 		RuleSet{ID: "mixed", Type: RuleSetTypeURL, Enabled: true,
 			URL: "https://rules.example/mixed.srs", RuntimeMatchKind: RuleSetMatchMixed},
+		RuleSet{ID: "cn-ips-no-resolve", Type: RuleSetTypeURL, Enabled: true, NoResolve: true,
+			URL: "https://rules.example/cn-no-resolve.srs", RuntimeMatchKind: RuleSetMatchIP},
 		RuleSet{ID: "native-ips", Type: RuleSetTypeNative, Enabled: true, NativeRule: json.RawMessage(`{"ip_cidr":["198.51.100.0/28"]}`)},
 	)
 	valid := map[string]bool{"direct": true, "vpn": true}
@@ -126,6 +128,8 @@ func TestUnderlayFirstDNSFollowsBindingOrder(t *testing.T) {
 		{"downloaded range first", []string{"special-ips>office", "cn-ips>direct"}, "default:ruleset-special-ips direct:[ruleset-cn-ips]"},
 		{"Direct list first", []string{"cn-ips>direct", "office-ips>office"}, "direct:[ruleset-cn-ips]"},
 		{"mixed list first", []string{"mixed>office", "cn-ips>direct"}, ""},
+		{"no-resolve list alone", []string{"cn-ips-no-resolve>direct"}, ""},
+		{"no-resolve list beside another", []string{"cn-ips-no-resolve>direct", "cn-ips>direct"}, "direct:[ruleset-cn-ips]"},
 		{"native range first", []string{"native-ips>office", "cn-ips>direct"}, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
