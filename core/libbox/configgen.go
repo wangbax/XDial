@@ -1818,7 +1818,9 @@ func classifyNERuleSet(content []byte, format string) (config.RuleSetMatchKind, 
 	var err error
 	switch format {
 	case "binary":
-		compat, err = srs.Read(bytes.NewReader(content), true)
+		// Keep matchers packed. Expanding a 110k-domain list costs about 17 MiB
+		// at peak, and this also runs inside the memory-limited extension.
+		compat, err = srs.Read(bytes.NewReader(content), false)
 	case "source":
 		err = json.Unmarshal(content, &compat)
 	default:
