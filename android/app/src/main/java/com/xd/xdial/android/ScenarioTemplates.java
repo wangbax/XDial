@@ -1,5 +1,7 @@
 package com.xd.xdial.android;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -86,7 +88,10 @@ final class ScenarioTemplates {
   * its URL. An inverted rule matches everything else. RuleSet.isChinaList on iOS / tvOS applies the same rule. */
  static boolean isChinaList(JSONObject rule){
   if(!rule.optString("type").equals("url")||rule.optBoolean("invert"))return false;
-  String path=rule.optString("url").replaceFirst("[?#].*$","");
+  String path;
+  // Decoded, so that geolocation-%21cn.srs reads as !cn.
+  try{path=new URI(rule.optString("url")).getPath();}catch(URISyntaxException invalid){return false;}
+  if(path==null)return false;
   String name=path.substring(path.lastIndexOf('/')+1).toLowerCase(Locale.ROOT);
   return !NOT_CHINA.matcher(name).find()&&CHINA.matcher(name).find();
  }

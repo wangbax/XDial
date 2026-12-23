@@ -21,7 +21,7 @@ final class MobileConfigurationSupportTests: XCTestCase {
             "https://e.test/china_ip_list.txt", "https://e.test/accelerated-domains.china.conf", "https://e.test/chnroutes2.txt",
         ]
         let other = [
-            "https://e.test/geosite/geolocation-!cn.srs", "https://e.test/geosite-geolocation-not-cn.srs",
+            "https://e.test/geosite/geolocation-!cn.srs", "https://e.test/geosite/geolocation-%21cn.srs", "https://e.test/geosite-geolocation-not-cn.srs",
             "https://e.test/restricted.srs", "https://e.test/cnn.srs", "https://cn.e.test/rules.srs", "",
         ]
         for url in china { XCTAssertTrue(RuleSet(id: "r", name: "r", type: "url", url: url).isChinaList, url) }

@@ -14,7 +14,7 @@ public final class ScenarioTemplatesTest {
  }
  public static void main(String[] args)throws Exception{
   String[] china={"https://e.test/geosite-cn.srs","https://e.test/a/geoip-cn.srs?v=1","https://e.test/geo/geosite/cn.srs","https://e.test/china_ip_list.txt","https://e.test/accelerated-domains.china.conf","https://e.test/chnroutes2.txt"};
-  String[] other={"https://e.test/geosite/geolocation-!cn.srs","https://e.test/geosite-geolocation-not-cn.srs","https://e.test/restricted.srs","https://e.test/cnn.srs","https://cn.e.test/rules.srs",""};
+  String[] other={"https://e.test/geosite/geolocation-!cn.srs","https://e.test/geosite/geolocation-%21cn.srs","mailto:cn","https://e.test/a b/cn.srs","https://e.test/geosite-geolocation-not-cn.srs","https://e.test/restricted.srs","https://e.test/cnn.srs","https://cn.e.test/rules.srs",""};
   for(String address:china)check(ScenarioTemplates.isChinaList(url("r",address)),"China list: "+address);
   for(String address:other)check(!ScenarioTemplates.isChinaList(url("r",address)),"not a China list: "+address);
 
