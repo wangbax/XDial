@@ -424,10 +424,10 @@ extension Profile {
 
 extension RuleSet {
     /// 远程规则是不是国内域名或国内 IP 名单，按地址里的文件名判断，例如 geosite-cn.srs、
-    /// cn.srs、china_ip_list.txt。`!cn` 一类的文件是国内以外的名单。
+    /// cn.srs、china_ip_list.txt。`!cn` 一类的文件，或取反的规则，匹配的是国内以外。
     /// 安卓的 ScenarioTemplates.isChinaList 使用同一规则。
     var isChinaList: Bool {
-        guard type == "url", let path = URLComponents(string: url)?.path else { return false }
+        guard type == "url", !invert, let path = URLComponents(string: url)?.path else { return false }
         let name = (path as NSString).lastPathComponent.lowercased()
         guard name.range(of: "(!|not-?|non-?)(cn|china)", options: .regularExpression) == nil else { return false }
         return name.range(of: "(^|[^a-z])(cn|china|chnroutes?\\d*)([^a-z]|$)", options: .regularExpression) != nil

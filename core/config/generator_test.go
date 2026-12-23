@@ -1400,6 +1400,8 @@ func TestGenerateNEScenarioSplitsDirectAndAnyConnectDNSWithIPv4OnlyVPN(t *testin
 		{"rule_set": "ruleset-cn-domains", "server": mobileDirectDNSTag},
 		{"query_type": []interface{}{"HTTPS", "SVCB"}, "action": "predefined", "rcode": "NOERROR"},
 		{"query_type": []interface{}{"A", "AAAA"}, "action": "evaluate", "server": mobileDirectDNSTag, "timeout": underlayFirstDNSTimeout},
+		{"ip_cidr": []interface{}{"10.0.0.0/8"}, "match_response": true, "query_type": []interface{}{"AAAA", "HTTPS", "SVCB"}, "action": "predefined", "rcode": "NOERROR"},
+		{"ip_cidr": []interface{}{"10.0.0.0/8"}, "match_response": true, "server": transparentEnterpriseDNSTag},
 		{"query_type": []interface{}{"A", "AAAA"}, "match_response": true, "rule_set": []interface{}{"ruleset-cn-ips"}, "action": "respond"},
 		{"query_type": []interface{}{"AAAA", "HTTPS", "SVCB"}, "action": "predefined", "rcode": "NOERROR"},
 		{"server": transparentEnterpriseDNSTag},

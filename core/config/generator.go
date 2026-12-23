@@ -1575,16 +1575,20 @@ func buildNEDNS(
 	}
 	defaultResolverTag, defaultStrategy := neResolverForOutbound(profile, defaultOutboundTag, directResolverTag)
 	ensureResolver(defaultResolverTag, defaultOutboundTag)
-	underlayFirst := underlayFirstRuleSetTags(profile, scenario, subTagMap, validTags, defaultOutboundTag)
+	defaultRule := map[string]interface{}{"server": defaultResolverTag}
+	if defaultStrategy != "" {
+		defaultRule["strategy"] = defaultStrategy
+	}
+	underlayFirst := buildUnderlayFirstDNSRules(
+		profile, scenario, subTagMap, validTags, defaultOutboundTag, directResolverTag, defaultRule,
+		func(*RuleBinding) string { return "" },
+	)
 	if len(underlayFirst) > 0 {
 		ensureResolver(directResolverTag, "direct")
-		rules = append(rules, buildUnderlayFirstDNSRules(directResolverTag, underlayFirst)...)
+		rules = append(rules, underlayFirst...)
 	}
 	if defaultStrategy != "" {
-		rules = append(rules, map[string]interface{}{
-			"server":   defaultResolverTag,
-			"strategy": defaultStrategy,
-		})
+		rules = append(rules, defaultRule)
 	}
 	if len(underlayFirst) > 0 {
 		rules = expandDNSRuleStrategies(rules)
@@ -1608,60 +1612,114 @@ func buildNEDNS(
 // unanswered Underlay query falls through to the default Line's resolver.
 const underlayFirstDNSTimeout = "2s"
 
-// underlayFirstRuleSetTags returns the IP rule sets bound to Direct that can
-// classify a name before the default Line's resolver sees it (ARCHITECTURE
-// §4.1). It is empty when the default is already Direct.
+// buildUnderlayFirstDNSRules asks the Underlay resolver about names no domain
+// rule covers and keeps the answer only when the route would send its address
+// Direct through a downloaded IP list (ARCHITECTURE §4.1). Everything else
+// continues to defaultRule, so an Underlay answer never reaches another Line.
+// It returns nil when the default is already Direct or no such list is bound.
 //
-// Only downloaded pure-IP lists qualify. Hand-written CIDRs usually describe
-// private ranges, and a forged private answer must not claim a public name.
-// Collection stops at the first non-Direct list, which may own the same IPs.
-func underlayFirstRuleSetTags(
+// Answers are checked in binding order, like the route: an address that an
+// earlier IP rule gives to another Line goes back to defaultRule. A rule that
+// cannot be evaluated here ends the search, because it may own the address.
+// Hand-written Direct CIDRs are not trusted: they usually describe private
+// ranges, and a forged private answer must not claim a public name.
+//
+// directStrategy reports the address family a Direct Line is limited to. The
+// other family is answered empty, since Direct could not reach that address.
+//
+// HTTPS / SVCB answers cannot be classified by address; returning them empty
+// makes clients rely on A / AAAA instead of sending these names to the Line.
+func buildUnderlayFirstDNSRules(
 	profile *Profile,
 	scenario *Scenario,
 	subTagMap map[string]string,
 	validTags map[string]bool,
 	defaultOutboundTag string,
-) []string {
+	directResolverTag string,
+	defaultRule map[string]interface{},
+	directStrategy func(binding *RuleBinding) string,
+) []map[string]interface{} {
 	usesDirect := func(outTag string) bool {
 		return outTag == "direct" || selectedGroupUsesDirect(profile, outTag)
 	}
 	if profile == nil || scenario == nil || defaultOutboundTag == "" || usesDirect(defaultOutboundTag) {
 		return nil
 	}
-	var tags []string
+	var accepted, otherOwners []map[string]interface{}
+	giveToDefault := func(match map[string]interface{}) {
+		match["match_response"] = true
+		for key, value := range defaultRule {
+			match[key] = value
+		}
+		otherOwners = append(otherOwners, match)
+	}
+search:
 	for index := range scenario.Bindings {
 		binding := &scenario.Bindings[index]
 		ruleSet := profile.FindRuleSet(binding.RuleSetID)
-		if ruleSet == nil || !ruleSet.Enabled || ruleSet.Type != RuleSetTypeURL ||
-			ruleSet.RuntimeMatchKind == RuleSetMatchDomain {
+		if ruleSet == nil || !ruleSet.Enabled {
 			continue
 		}
 		outTag := bindingOutboundTag(profile, binding, subTagMap, validTags)
 		if outTag == "" {
 			continue
 		}
-		if !usesDirect(outTag) {
-			break
+		downloadedIPs := ruleSet.Type == RuleSetTypeURL && ruleSet.RuntimeMatchKind == RuleSetMatchIP
+		if usesDirect(outTag) {
+			if !downloadedIPs || ruleSet.Invert {
+				continue
+			}
+			tags := []string{sbRuleSetTag(ruleSet)}
+			accepted = append(accepted, otherOwners...)
+			otherOwners = nil
+			if unreachable := map[string]string{"ipv4_only": "AAAA", "ipv6_only": "A"}[directStrategy(binding)]; unreachable != "" {
+				accepted = append(accepted, map[string]interface{}{
+					"query_type":     []string{unreachable},
+					"match_response": true,
+					"rule_set":       tags,
+					"action":         "predefined",
+					"rcode":          "NOERROR",
+				})
+			}
+			accepted = append(accepted, map[string]interface{}{
+				"query_type":     []string{"A", "AAAA"},
+				"match_response": true,
+				"rule_set":       tags,
+				"action":         "respond",
+			})
+			continue
 		}
-		if ruleSet.RuntimeMatchKind == RuleSetMatchIP && !ruleSet.Invert {
-			tags = append(tags, sbRuleSetTag(ruleSet))
+		switch ruleSet.Type {
+		case RuleSetTypeApplication:
+			// Matched by application, before this stage.
+		case RuleSetTypeManual:
+			if len(ruleSet.CIDRs) == 0 {
+				continue
+			}
+			if ruleSet.Invert {
+				break search
+			}
+			giveToDefault(map[string]interface{}{"ip_cidr": ruleSet.CIDRs})
+		case RuleSetTypeURL:
+			if ruleSet.RuntimeMatchKind == RuleSetMatchDomain {
+				continue
+			}
+			if !downloadedIPs {
+				break search
+			}
+			match := map[string]interface{}{"rule_set": sbRuleSetTag(ruleSet)}
+			applyRuleSetInvert(match, ruleSet)
+			giveToDefault(match)
+		default:
+			if ruleSet.Type != RuleSetTypeNative || !nativeRuleDomainOnly(ruleSet.NativeRule) {
+				break search
+			}
 		}
 	}
-	return tags
-}
-
-// buildUnderlayFirstDNSRules asks the Underlay resolver about names no domain
-// rule covers and keeps the answer only when its address belongs to a Direct IP
-// rule set. Everything else continues to the default Line's own resolver, so an
-// Underlay answer never reaches another Line.
-//
-// HTTPS / SVCB answers cannot be classified by address; returning them empty
-// makes clients rely on A / AAAA instead of sending these names to the Line.
-func buildUnderlayFirstDNSRules(directResolverTag string, ruleSetTags []string) []map[string]interface{} {
-	if len(ruleSetTags) == 0 {
+	if len(accepted) == 0 {
 		return nil
 	}
-	return []map[string]interface{}{
+	return append([]map[string]interface{}{
 		{
 			"query_type": []string{"HTTPS", "SVCB"},
 			"action":     "predefined",
@@ -1673,13 +1731,7 @@ func buildUnderlayFirstDNSRules(directResolverTag string, ruleSetTags []string) 
 			"server":     directResolverTag,
 			"timeout":    underlayFirstDNSTimeout,
 		},
-		{
-			"query_type":     []string{"A", "AAAA"},
-			"match_response": true,
-			"rule_set":       ruleSetTags,
-			"action":         "respond",
-		},
-	}
+	}, accepted...)
 }
 
 // expandDNSRuleStrategies rewrites single-family DNS rules for configurations
@@ -1972,13 +2024,23 @@ func buildTransparentProxyDNS(
 		defaultOutboundTag,
 		addressFamily.strategy(defaultLineID),
 	)
-	underlayFirst := underlayFirstRuleSetTags(profile, scenario, subTagMap, validTags, defaultOutboundTag)
-	rules = append(rules, buildUnderlayFirstDNSRules(TransparentNativeDNSTag, underlayFirst)...)
-	if strategy := addressFamily.strategy(defaultLineID); strategy != "" {
-		rules = append(rules, map[string]interface{}{
-			"server":   defaultResolverTag,
-			"strategy": strategy,
-		})
+	defaultRule := map[string]interface{}{"server": defaultResolverTag}
+	defaultStrategy := addressFamily.strategy(defaultLineID)
+	if defaultStrategy != "" {
+		defaultRule["strategy"] = defaultStrategy
+	}
+	underlayFirst := buildUnderlayFirstDNSRules(
+		profile, scenario, subTagMap, validTags, defaultOutboundTag, TransparentNativeDNSTag, defaultRule,
+		func(binding *RuleBinding) string {
+			if binding.SubscriptionID != "" {
+				return ""
+			}
+			return addressFamily.strategy(binding.LineID)
+		},
+	)
+	rules = append(rules, underlayFirst...)
+	if defaultStrategy != "" {
+		rules = append(rules, defaultRule)
 	}
 	if len(underlayFirst) > 0 {
 		rules = expandDNSRuleStrategies(rules)

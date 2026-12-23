@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -103,22 +104,56 @@ func TestUnderlayFirstDNSOnlyAppliesToDirectIPRulesBelowAnotherDefault(t *testin
 	}
 }
 
-func TestUnderlayFirstRuleSetTagsStopAtAnotherLinesIPRules(t *testing.T) {
-	profile := underlayFirstProfile("direct", "office")
-	profile.RuleSets = append(profile.RuleSets, RuleSet{ID: "special-ips", Type: RuleSetTypeURL, Enabled: true,
-		URL: "https://rules.example/special.srs", RuntimeMatchKind: RuleSetMatchIP})
-	scenario := &profile.Scenarios[0]
+// Accepting an Underlay answer must follow the route: whichever IP rule comes
+// first owns the address.
+func TestUnderlayFirstDNSFollowsBindingOrder(t *testing.T) {
+	base := underlayFirstProfile("direct", "office")
+	base.RuleSets = append(base.RuleSets,
+		RuleSet{ID: "office-ips", Type: RuleSetTypeManual, Enabled: true, CIDRs: []string{"198.51.100.0/28"}},
+		RuleSet{ID: "special-ips", Type: RuleSetTypeURL, Enabled: true,
+			URL: "https://rules.example/special.srs", RuntimeMatchKind: RuleSetMatchIP},
+		RuleSet{ID: "mixed", Type: RuleSetTypeURL, Enabled: true,
+			URL: "https://rules.example/mixed.srs", RuntimeMatchKind: RuleSetMatchMixed},
+		RuleSet{ID: "native-ips", Type: RuleSetTypeNative, Enabled: true, NativeRule: json.RawMessage(`{"ip_cidr":["198.51.100.0/28"]}`)},
+	)
 	valid := map[string]bool{"direct": true, "vpn": true}
-	special := RuleBinding{RuleSetID: "special-ips", LineID: "office"}
-	bindings := scenario.Bindings
-
-	scenario.Bindings = append(append([]RuleBinding{}, bindings...), special)
-	if got := underlayFirstRuleSetTags(profile, scenario, nil, valid, "vpn"); strings.Join(got, ",") != "ruleset-cn-ips" {
-		t.Fatalf("tags = %v", got)
-	}
-	scenario.Bindings = append([]RuleBinding{special}, bindings...)
-	if got := underlayFirstRuleSetTags(profile, scenario, nil, valid, "vpn"); len(got) != 0 {
-		t.Fatalf("another Line owns these addresses first, got %v", got)
+	for _, test := range []struct {
+		name     string
+		bindings []string // "rule set>line"
+		want     string
+	}{
+		{"hand-written range first", []string{"office-ips>office", "cn-ips>direct"}, "default:[198.51.100.0/28] direct:[ruleset-cn-ips]"},
+		{"downloaded range first", []string{"special-ips>office", "cn-ips>direct"}, "default:ruleset-special-ips direct:[ruleset-cn-ips]"},
+		{"Direct list first", []string{"cn-ips>direct", "office-ips>office"}, "direct:[ruleset-cn-ips]"},
+		{"mixed list first", []string{"mixed>office", "cn-ips>direct"}, ""},
+		{"native range first", []string{"native-ips>office", "cn-ips>direct"}, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			scenario := &Scenario{DefaultLineID: "office"}
+			for _, binding := range test.bindings {
+				ruleSetID, lineID, _ := strings.Cut(binding, ">")
+				scenario.Bindings = append(scenario.Bindings, RuleBinding{RuleSetID: ruleSetID, LineID: lineID})
+			}
+			var got []string
+			for _, rule := range buildUnderlayFirstDNSRules(base, scenario, nil, valid, "vpn", "direct-dns",
+				map[string]interface{}{"server": "office-dns"}, func(*RuleBinding) string { return "" }) {
+				if rule["match_response"] != true {
+					continue
+				}
+				if rule["action"] == "respond" {
+					got = append(got, fmt.Sprintf("direct:%v", rule["rule_set"]))
+				} else if rule["server"] == "office-dns" {
+					match := rule["ip_cidr"]
+					if match == nil {
+						match = rule["rule_set"]
+					}
+					got = append(got, fmt.Sprintf("default:%v", match))
+				}
+			}
+			if strings.Join(got, " ") != test.want {
+				t.Fatalf("rules = %q, want %q", strings.Join(got, " "), test.want)
+			}
+		})
 	}
 }
 

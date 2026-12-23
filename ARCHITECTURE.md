@@ -232,6 +232,8 @@ AnyConnect 数据面（`VPNBridge` + `vpn` outbound）在 UDP 路径上按关联
 Line 重新解析，不把分类答案或其他解析视角的缓存带入最终出口。
 默认 Line 不是 Direct、且场景把下载的纯 IP 规则绑到 Direct 时，没有域名规则的名字先问 Underlay：
 答案属于这些 IP 规则就直接采用，不再询问默认 Line；其余答案丢弃，由默认 Line 重新解析。
+判断按绑定顺序进行，与路由一致：地址先被其他 Line 的 IP 规则命中时，同样由默认 Line 重新解析；
+Direct 不可用的地址族返回空，不转问默认 Line。
 HTTPS / SVCB 记录没有可分类的地址，对这些名字返回空，由 A / AAAA 决定归属。
 Application binding 的 `auth_user` 归属同样贯穿 DNS 与 route resolve。
 

@@ -83,9 +83,9 @@ final class ScenarioTemplates {
  }
  private static final Pattern NOT_CHINA=Pattern.compile("(!|not-?|non-?)(cn|china)"),CHINA=Pattern.compile("(^|[^a-z])(cn|china|chnroutes?\\d*)([^a-z]|$)");
  /** Whether a remote rule lists Chinese sites or IPs, judged by the file name in
-  * its URL. RuleSet.isChinaList on iOS / tvOS applies the same rule. */
+  * its URL. An inverted rule matches everything else. RuleSet.isChinaList on iOS / tvOS applies the same rule. */
  static boolean isChinaList(JSONObject rule){
-  if(!rule.optString("type").equals("url"))return false;
+  if(!rule.optString("type").equals("url")||rule.optBoolean("invert"))return false;
   String path=rule.optString("url").replaceFirst("[?#].*$","");
   String name=path.substring(path.lastIndexOf('/')+1).toLowerCase(Locale.ROOT);
   return !NOT_CHINA.matcher(name).find()&&CHINA.matcher(name).find();
@@ -123,12 +123,14 @@ final class ScenarioTemplates {
    else if(domestic(kind)&&rule.optString("type").equals("url")&&(china||remote.length()==0))remote.put(binding(id,isChinaList(rule)?direct:exit(kind)));
   }
   for(int index=0;index<remote.length();index++)ordinary.put(remote.getJSONObject(index));
-  // The outbound acceptance rule follows the first ordinary exit that can carry it.
+  // The outbound acceptance rule follows the first ordinary exit that can carry it, then the default.
+  String outbound=defaultLine(kind,rules);
   for(int index=0;index<ordinary.length();index++){
    String target=ordinary.getJSONObject(index).getString("line_id");
    if(target.equals(direct)||!publicEgress(target))continue;
-   result.put(binding(OUTBOUND_TEST,target));break;
+   outbound=target;break;
   }
+  if(!outbound.equals(direct))result.put(binding(OUTBOUND_TEST,outbound));
   for(int index=0;index<ordinary.length();index++){result.put(ordinary.getJSONObject(index));}return result;
  }
 }

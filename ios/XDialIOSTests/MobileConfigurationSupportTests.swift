@@ -27,6 +27,9 @@ final class MobileConfigurationSupportTests: XCTestCase {
         for url in china { XCTAssertTrue(RuleSet(id: "r", name: "r", type: "url", url: url).isChinaList, url) }
         for url in other { XCTAssertFalse(RuleSet(id: "r", name: "r", type: "url", url: url).isChinaList, url) }
         XCTAssertFalse(RuleSet(id: "r", name: "geosite-cn.srs", type: "manual").isChinaList)
+        var inverted = RuleSet(id: "r", name: "r", type: "url", url: china[0])
+        inverted.invert = true
+        XCTAssertFalse(inverted.isChinaList, "取反后匹配的是国内以外")
     }
 
     func testDomesticTemplatesSendChinaListsDirect() {
@@ -49,6 +52,13 @@ final class MobileConfigurationSupportTests: XCTestCase {
             ruleSetIDs: ["intranet"], remoteRuleSets: preset, vpnLineID: "vpn", ssLineID: "ss", directLineID: "direct")
         XCTAssertEqual(routes(withProxy), ["intranet>vpn", "sites>direct", "overseas>ss", "ips>direct"])
         XCTAssertEqual(withProxy.defaultLineID, "ss")
+
+        var outside = remote("outside", "geosite-cn.srs")
+        outside.invert = true
+        let inverted = Profile.templateDomestic(
+            ruleSetIDs: [], remoteRuleSets: [outside], vpnLineID: "vpn", directLineID: "direct")
+        XCTAssertEqual(routes(inverted), ["outside>vpn"])
+        XCTAssertEqual(inverted.defaultLineID, "direct")
 
         // 没有国内名单时保持原来的含义：第一条远程规则走 VPN，其余直连。
         let blocked = Profile.templateDomestic(
