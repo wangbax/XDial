@@ -1510,6 +1510,13 @@ def evaluate_pr(
     head_age_sec = (now - head_pushed_at).total_seconds() if head_pushed_at else BOT_REVIEW_WAIT_SECONDS
     # Both bots must finish on this head, but an offline bot never blocks forever.
     bots_settled = (bots["greptile_done"] and bots["codex_done"]) or head_age_sec >= BOT_REVIEW_WAIT_SECONDS
+    # One predicate for "a review session could approve this head right now": the gates
+    # post-review enforces (complete data, mergeable, no open threads, CI green) plus settled bots.
+    # The one-time delegated wake fires on this and nothing else, so it is never spent early.
+    approvable_now = (
+        not truncated_fields and mergeable.upper() == "MERGEABLE" and unresolved_threads == 0
+        and checks["all_required_green"] and bots_settled
+    )
 
     fork_ci_safe: bool | None = None
     fork_ci_block_reasons: list[str] = []
@@ -1663,13 +1670,7 @@ def evaluate_pr(
             action = "needs_maintainer"
             # First transition notifies when marker is posted; SLA re-triggers at 48h.
             # Under delegation the earlier hand-off is looked at once, whatever reminders were sent.
-            # The wake waits for the same gates a first review waits for, so the one dispatch
-            # arrives when the session can actually approve.
-            wake_once = (
-                delegated and colleague and base_ref == "main"
-                and not checks["failed_checks"] and checks["all_required_green"]
-                and bots_settled and unresolved_threads == 0
-            )
+            wake_once = delegated and colleague and base_ref == "main" and approvable_now
             needs_agent = wake_once
             reason = "product/boundary change waiting for maintainer confirmation"
             anchor_time = parse_iso8601(marker.submitted_at) or anchor_time

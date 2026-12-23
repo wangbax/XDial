@@ -829,6 +829,25 @@ class DelegatedDecisionTests(TestCase):
                                now=NOW, delegated=True)
         self.assertEqual(pending["fingerprint"], _evaluate_pr(
             _make_pr(reviews=[wait], labels=label, checks=_all_ci_checks(pending_job=sorted(scan.REQUIRED_CI_JOBS)[0])), now=NOW)["fingerprint"])
+        # Every gate post-review enforces keeps the wake unspent; only the all-clear state spends it.
+        job = sorted(scan.REQUIRED_CI_JOBS)[0]
+        gates = {
+            "mergeable unknown": dict(mergeable="UNKNOWN", merge_state_status="UNKNOWN"),
+            "open thread": dict(unresolved_threads=1),
+            "ci pending": dict(checks=_all_ci_checks(pending_job=job)),
+            "ci failed": dict(checks=_all_ci_checks(fail_job=job)),
+            "truncated threads": dict(threads_has_next=True),
+            "bots still reviewing": dict(pushed_at=(NOW - timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")),
+        }
+        clear = _evaluate_pr(_make_pr(reviews=[wait], labels=label), now=NOW, delegated=True)
+        for name, blocked_args in gates.items():
+            with self.subTest(gate=name):
+                pr_args = dict(reviews=[wait], labels=label, **blocked_args)
+                held = _evaluate_pr(_make_pr(**pr_args), now=NOW, delegated=True)
+                self.assertEqual(held["fingerprint"], _evaluate_pr(_make_pr(**pr_args), now=NOW)["fingerprint"])
+                self.assertFalse(held["retryable"])
+                # Once the gate clears, the same PR dispatches: the fingerprint differs from the held one.
+                self.assertNotEqual(held["fingerprint"], clear["fingerprint"])
         green = _evaluate_pr(_make_pr(reviews=[wait], labels=label), now=NOW, delegated=True)
         self.assertTrue(green["needs_agent"])
         self.assertNotEqual(green["fingerprint"], _evaluate_pr(_make_pr(reviews=[wait], labels=label), now=NOW)["fingerprint"])
