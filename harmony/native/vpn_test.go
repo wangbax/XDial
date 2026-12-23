@@ -249,14 +249,51 @@ const dualProfile = `{
  "scenarios":[{"id":"split","default_line_id":"direct","bindings":[{"rule_set_id":"host","line_id":"ss"},{"rule_set_id":"ip","line_id":"ss"}]},
  {"id":"plain","default_line_id":"direct"}],"active_scenario_id":"split"}`
 
+func TestEgressProbeActiveLines(t *testing.T) {
+	for _, tc := range []struct {
+		active string
+		want   int
+	}{{"split", 2}, {"plain", 1}} {
+		raw := strings.Replace(dualProfile, `"active_scenario_id":"split"`, `"active_scenario_id":"`+tc.active+`"`, 1)
+		got, err := probeEgress(raw, func(tag string, ms int) (string, error) {
+			if ms != 6000 {
+				t.Errorf("timeout = %d", ms)
+			}
+			switch tag {
+			case "direct":
+				return "203.0.113.72", nil
+			case "proxy-ss":
+				return "", errors.New("sensitive error")
+			default:
+				t.Errorf("unexpected outbound %s", tag)
+				return "", errors.New("unexpected outbound")
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var report struct {
+			Readings []egressProbeReading
+			Omitted  int
+		}
+		if err := json.Unmarshal(got, &report); err != nil {
+			t.Fatal(err)
+		}
+		if len(report.Readings) != tc.want || report.Omitted != 0 || !strings.Contains(string(got), "203.0.113.72") ||
+			strings.Contains(string(got), "sensitive") || strings.Contains(string(got), "proxy-ss") {
+			t.Fatalf("unexpected result %s", got)
+		}
+	}
+}
+
 func TestProfile(t *testing.T) {
 	for _, raw := range []string{dualProfile, `{"lines":[{"id":"direct","type":"direct","enabled":true}],"scenarios":[{"id":"d","default_line_id":"direct"}],"active_scenario_id":"d"}`} {
-		if err := validateAcceptanceProfile(raw); err != nil {
+		if err := validateProfile(raw); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, bad := range [][2]string{{"fixture", ""}, {"18085", "65536"}, {"shadowsocks", "vmess"}, {"manual", "url"}, {`"line_id":"ss"`, `"line_id":"missing"`}, {`"active_scenario_id":"split"`, `"active_scenario_id":"missing"`}} {
-		err := validateAcceptanceProfile(strings.Replace(dualProfile, bad[0], bad[1], 1))
+		err := validateProfile(strings.Replace(dualProfile, bad[0], bad[1], 1))
 		if err == nil || strings.Contains(err.Error(), "fixture") {
 			t.Fatalf("bad validation for %q", bad[0])
 		}
@@ -376,6 +413,9 @@ func TestRecoverySwitchAndLoss(t *testing.T) {
 	apply(cell)
 	apply(snapshot{})
 	apply(snapshot{})
+	if r.protector.ProtectSocket(-1) != syscall.ENETUNREACH {
+		t.Fatal("offline binding must fail closed")
+	}
 	if !strings.Contains(r.intent.Snapshot(), "waiting_network") {
 		t.Fatal(r.intent.Snapshot())
 	}
@@ -459,8 +499,25 @@ func (e *scenarioEngine) step(name string) error {
 	}
 	return nil
 }
+func (e *scenarioEngine) AndroidSwitchRequiresReconnect(string) (bool, error) {
+	return e.fail == "exclusive", e.step("classify")
+}
+
+func TestExclusiveScenarioKeepsOldRunUntilConfirmed(t *testing.T) {
+	link := testLink(1)
+	r := newRun(preparation{Profile: dualProfile, NetID: link.NetID}, session{}, link)
+	for _, reason := range []string{"classify", "exclusive"} {
+		engine := &scenarioEngine{fail: reason}
+		err := r.selectScenario(engine, link, 2)
+		if err == nil || errors.Is(err, errReconnect) != (reason == "exclusive") ||
+			!slices.Equal(engine.calls, []string{"classify"}) || r.request.Profile != dualProfile {
+			t.Fatal(reason, engine.calls, err)
+		}
+	}
+}
+
 func (e *scenarioEngine) PrepareAndroidSwitch(raw, dns, base, interfaces, name string, index int, resolver libbox.AndroidServerResolver) error {
-	if scenarioSummary(raw).Selected != 2 || resolver != nil || name != "test" || index != 7 || dns != `["192.0.2.53"]` {
+	if scenarioSummary(raw).Selected != 2 || resolver != underlay(1) || name != "test" || index != 7 || dns != `["192.0.2.53"]` {
 		return errors.New("wrong candidate")
 	}
 	return e.step("prepare")
@@ -476,7 +533,8 @@ func TestScenarioTransactionAndNetworkRecovery(t *testing.T) {
 	for _, fail := range []string{"prepare", "ready", "commit", "retire", ""} {
 		t.Run("failure-"+fail, func(t *testing.T) {
 			link := testLink(1)
-			r := newRun(preparation{Profile: dualProfile}, session{}, link)
+			r := newRun(preparation{Profile: dualProfile, NetID: link.NetID}, session{}, link)
+			original := r.protector
 			engine := &scenarioEngine{fail: fail}
 			if r.selectScenario(engine, testLink(2), 2) == nil || r.selectScenario(engine, link, 3) == nil || len(engine.calls) != 0 {
 				t.Fatal("invalid command reached engine")
@@ -495,7 +553,15 @@ func TestScenarioTransactionAndNetworkRecovery(t *testing.T) {
 				t.Fatal("duplicate commit")
 			}
 			var restored int
-			err = r.reconcile(testLink(2), monotonicMS, func() error { return nil }, func(p preparation, _ session) error {
+			err = r.reconcile(testLink(2), monotonicMS, func() error {
+				if original.network.Load() != 1 {
+					t.Fatal("changed socket binding before stop")
+				}
+				return nil
+			}, func(p preparation, _ session) error {
+				if original.network.Load() != 2 || p.NetID != 2 {
+					t.Fatal("retained socket callback uses stale network")
+				}
 				restored = scenarioSummary(p.Profile).Selected
 				return nil
 			})
@@ -642,5 +708,129 @@ func TestSessionFailureRedactsCauses(t *testing.T) {
 	}
 	if got := sessionFailure(secret); got != errEngine {
 		t.Fatal(got)
+	}
+}
+
+func TestHomeScenarioIcons(t *testing.T) {
+	const raw = `{"lines":[{"id":"direct","type":"direct","enabled":true},{"id":"work","type":"vpn","vpn_server":"vpn.example.org","enabled":true}],
+ "rule_sets":[{"id":"corp","type":"manual","domains":["example.org"],"enabled":true}],
+ "scenarios":[{"id":"plain","default_line_id":"direct"},
+ {"id":"remote","default_line_id":"work"},
+ {"id":"split","default_line_id":"direct","bindings":[{"rule_set_id":"corp","line_id":"work"}]},
+ {"id":"trip","icon":"travel","default_line_id":"work"},
+ {"id":"house","icon":"home","default_line_id":"direct"},
+ {"id":"port","icon":"hongkong","default_line_id":"direct"}],"active_scenario_id":"plain"}`
+	view, err := documentAction(raw, "view", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Cards []homeScene `json:"cards"`
+	}
+	if err := json.Unmarshal([]byte(view), &result); err != nil {
+		t.Fatal(err)
+	}
+	var icons []string
+	for _, card := range result.Cards {
+		icons = append(icons, card.Icon)
+	}
+	if !slices.Equal(icons, []string{"wifi", "regional", "office", "travel", "home", "hongkong"}) {
+		t.Fatalf("unexpected home icons %v", icons)
+	}
+}
+
+func TestSettingsCountsBindingsToDefaultLine(t *testing.T) {
+	const raw = `{"lines":[{"id":"direct","type":"direct","enabled":true}],
+ "rule_sets":[{"id":"local","type":"manual","domains":["example.org"],"enabled":true}],
+ "scenarios":[{"id":"home","default_line_id":"direct","bindings":[{"rule_set_id":"local","line_id":"direct"}]}],"active_scenario_id":"home"}`
+	view, err := documentAction(raw, "view", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Cards []homeScene `json:"cards"`
+	}
+	if err := json.Unmarshal([]byte(view), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Cards) != 1 || result.Cards[0].BindingCount != 1 || result.Cards[0].Rules != 0 {
+		t.Fatalf("expected one settings binding and no home overrides, got %+v", result.Cards)
+	}
+}
+
+func TestEnterpriseSelectionAndOfflineCompilation(t *testing.T) {
+	const raw = `{"lines":[{"id":"direct","type":"direct","enabled":true},{"id":"work","type":"vpn","vpn_server":"vpn.example.org","enabled":true}],
+ "rule_sets":[{"id":"corp","type":"url","url":"https://rules.example.invalid/list.json","format":"source","enabled":true}],
+ "scenarios":[{"id":"home","default_line_id":"direct"},{"id":"office","default_line_id":"direct","bindings":[{"rule_set_id":"corp","line_id":"work"}]}],"active_scenario_id":"home"}`
+	if err := validateProfile(raw); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"ready", "missing"} {
+		if status, err := documentAction(raw, "account_status", "", i+1); err != nil || status != want {
+			t.Fatal("wrong active account status")
+		}
+	}
+	office, err := scenarioProfile(raw, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if validateDocument(office) != nil || validateProfile(office) == nil {
+		t.Fatal("missing account must block only connection")
+	}
+	updated, err := documentAction(raw, "account", `{"id":"work","username":"test","password":"fixture-only"}`, 2)
+	if err != nil || validateProfile(updated) != nil || scenarioSummary(updated).Selected != 2 {
+		t.Fatal("account edit lost selected scenario")
+	}
+	base := t.TempDir()
+	list, err := documentAction(updated, "offline_rules", base, 0)
+	var entries []struct {
+		Key string `json:"cache_key"`
+	}
+	if err != nil || json.Unmarshal([]byte(list), &entries) != nil || len(entries) != 1 {
+		t.Fatal("missing rule metadata")
+	}
+	data := []byte(`{"version":1,"rules":[{"domain":["service.example.org"]}]}`)
+	input, _ := json.Marshal(map[string]any{"base": base, "id": "corp", "key": entries[0].Key, "data": data})
+	if _, err = documentAction(updated, "offline_import", string(input), 0); err != nil {
+		t.Fatal(err)
+	}
+	compiled, err := libbox.GenerateAndroidConfig(updated, `["192.0.2.53"]`, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(compiled, "xdial-anyconnect") || strings.Contains(compiled, "fixture-only") {
+		t.Fatal("expected enterprise routing without credentials")
+	}
+}
+
+func TestNetworkPreferenceRetiresIntent(t *testing.T) {
+	wifi := testLink(1)
+	r := newRun(preparation{}, session{}, wifi)
+	wifi.Validated = true
+	r.applyNetworkPreference(wifi, false)
+	if r.intent.NextAttempt(0) == 0 {
+		t.Fatal("validation refresh cancelled the same network")
+	}
+	r.applyNetworkPreference(testLink(2), false)
+	r.intent.ObserveUnderlay(testLink(2).identity())
+	if r.intent.NextAttempt(1) != 0 || !strings.Contains(r.intent.Snapshot(), "disconnected") {
+		t.Fatal("started a new connection despite disabled recovery")
+	}
+}
+
+func TestPortableProfileRedaction(t *testing.T) {
+	raw := strings.Replace(dualProfile, `"id":"split"`, `"id":"split","match_ssids":["private-wifi"]`, 1)
+	raw = strings.Replace(raw, `"type":"manual"`, `"type":"url","url":"https://example.org/private-token"`, 1)
+	out, err := mobileExport(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"fixture", "private-token", "private-wifi", "ss_password"} {
+		if strings.Contains(out, secret) {
+			t.Fatal("sensitive export field", secret)
+		}
+	}
+	if !strings.Contains(out, "192.0.2.7") {
+		t.Fatal("missing server address")
 	}
 }

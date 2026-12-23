@@ -24,7 +24,9 @@ class SessionChannel {
   close() {}
 }
 const kit = {
-  Intent, SessionChannel, Scenarios: class {}, hilog: { info() {} },
+  fileIo: { accessSync: () => false },
+  hilog: { info() {}, warn() {}, error() {} },
+  Intent, SessionChannel, Scenarios: class { labels = []; selected = 0; },
   command: generation => ({ generation, request: String(++serial) }),
   vpnWant: (_, cmd) => cmd,
   appManager: { getRunningProcessInformation: async () => processes.map(processName => ({ processName })) },
@@ -33,6 +35,28 @@ const kit = {
     async stopVpnExtensionAbility() { assert.equal(current, ''); stops++; }
   }
 };
+function loadModule(name, imports) {
+  const source = fs.readFileSync('harmony/app/entry/src/main/ets/' + name + '.ets', 'utf8');
+  const js = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+  }).outputText;
+  const output = {};
+  new Function('exports', 'require', js)(output, () => imports);
+  return output;
+}
+const { ResourceDraft } = loadModule('pages/ResourceDraft', {});
+for (const lines of [true, false]) {
+  for (const name of [undefined, '', 'Named']) {
+    const item = { id: 'test', type: lines ? 'vpn' : 'manual', enabled: true, name };
+    const profile = JSON.parse(JSON.stringify({ lines: lines ? [item] : [], rule_sets: lines ? [] : [item] }));
+    const draft = new ResourceDraft();
+    assert.equal(draft.load(profile, lines, item.id), true);
+    assert.equal(draft.name.trim(), name ?? '');
+  }
+}
+for (const name of ['Language', 'ConnectionSettings', 'Notices', 'Diagnostics', 'ExtensionBinding', 'SessionKeepAlive']) {
+  Object.assign(kit, loadModule(name, kit));
+}
 const source = fs.readFileSync('harmony/app/entry/src/main/ets/SessionHost.ets', 'utf8');
 const js = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
@@ -57,7 +81,39 @@ async function open() {
   return host;
 }
 (async () => {
+  const alerts = [];
+  const flushAlerts = () => new Promise(resolve => setImmediate(resolve));
+  let permission = false, prompts = 0;
+  kit.notificationManager = {
+    SlotType: { SERVICE_INFORMATION: 1 },
+    ContentType: { NOTIFICATION_CONTENT_BASIC_TEXT: 1 },
+    async isNotificationEnabled() { return permission; },
+    async requestEnableNotification() { prompts++; },
+    async cancel() {},
+    async publish(request) { alerts.push([request.id, request.content.normal.text]); }
+  };
+  const quiet = new kit.SessionNotices();
+  quiet.connected('', 1);
+  quiet.connected('', 2);
+  quiet.lost('', true);
+  quiet.connected('', 2);
+  assert.deepEqual(alerts, [], 'alerts default off');
+  const readOption = kit.enabled;
+  kit.enabled = (dir, key) => key === kit.Option.NotifyScene || key === kit.Option.NotifyDrop || readOption(dir, key);
+  const redial = new kit.SessionNotices();
+  redial.reset(2);
+  redial.connected('', 2);
+  redial.connected('', 2);
+  assert.deepEqual(alerts.splice(0), [[1702, '场景已切换']]);
   let host = await open();
+  redial.lost('', false);
+  redial.connected('', 2);
+  await flushAlerts();
+  assert.deepEqual(alerts.splice(0), [[1701, '连接已中断']]);
+  assert.equal(await kit.authorize({}), false);
+  permission = true;
+  assert.equal(await kit.authorize({}), true);
+  assert.equal(prompts, 1);
   await Promise.all([host.start(), host.start()]);
   assert.equal(starts, 1);
   receipt = current;
@@ -68,16 +124,138 @@ async function open() {
   assert.equal(view.title, '正在核对会话');
   answer(query);
   assert.equal(view.title, '已连接');
+  assert.equal(view.dialPhase, 'connected');
   host.close();
   host = await open();
   assert.equal(view.title, '正在核对会话');
   answer(query);
   assert.equal(view.title, '已连接');
+  // Sample extension uptime, independent of UI timers and event delivery latency.
+  function sample(sampledAt, upload, download, extra = {}) {
+    reply(JSON.stringify({ ...query, phase: 'connected', network: 'wifi', epoch: 3,
+      sampledAt, connectedAt: 1000, upload, download, ticket: 'one', notice: '',
+      scenarios: { labels: ['A', 'B'], selected: 1 }, ...extra }));
+  }
+  tick(1000);
+  sample(3662000, 100, 100, { phase: 'private-value', epoch: 9 });
+  assert.equal(view.diagnostics.downloaded, '2 B');
+  sample(3662000, 100, 100);
+  let result;
+  host.onProbe = value => { result = value; };
+  const poll = query;
+  host.probeEgress();
+  const probe = query;
+  assert.equal(probe.probe, true);
+  host.probeEgress();
+  assert.equal(query, probe);
+  const egress = JSON.stringify({readings: [{kind:'direct', address:'203.0.113.72', elapsed_ms:23}], omitted:0});
+  reply(JSON.stringify({...probe, epoch: 8, egress}));
+  reply(JSON.stringify({...probe, ticket: 'old', egress}));
+  assert.equal(result.pending, true);
+  reply(JSON.stringify({...probe, egress}));
+  assert.equal(result.readings[0].address, '203.0.113.72');
+  assert.doesNotMatch(api.diagnosticReport(view), /203\.0\.113/);
+  host.probeEgress();
+  const late = query;
+  const [timeoutID, timeout] = [...timers].find(([, value]) => value.delay === 10000);
+  timers.delete(timeoutID);
+  timeout.fn();
+  reply(JSON.stringify({...late, egress}));
+  assert.equal(result.failed, true);
+  assert.equal(kit.parseEgress('invalid').failed, true);
+  query = poll;
+  assert.equal(view.duration, '01:01:01');
+  assert.equal(view.down, '—');
+  tick(1000);
+  sample(3663500, 1636, 1572964);
+  assert.equal(view.down, '1.0 MB/s');
+  assert.equal(view.up, '1.0 KB/s');
+  assert.equal(view.upBits, '8.2 kbit/s');
+  assert.equal(view.downBits, '8.4 Mbit/s');
+  assert.equal(view.diagnostics.network, 'Wi-Fi');
+  assert.equal(view.diagnostics.epoch, 3);
+  assert.equal(view.diagnostics.downloaded, '1.5 MiB');
+  assert.equal(view.diagnostics.uploaded, '1.6 KiB');
+  tick(1000);
+  sample(3664500, 0, 0);
+  assert.equal(view.up, '—');
+  tick(1000);
+  sample(3665500, 0, 0);
+  assert.equal(view.down, '0.0 B/s');
+  host.hide();
+  assert.equal(timers.size, 1); // UI paused, one background ownership poll
+  assert.equal(view.connected, false);
+  assert.equal(view.diagnostics, undefined);
+  host.show();
+  sample(3666500, 20, 30);
+  assert.equal(view.down, '—');
+  const old = query;
+  host.select(1);
+  host.select(3);
+  assert.equal(query, old);
+  host.select(2);
+  const pickRequest = query;
+  assert.equal(query.selection, 2);
+  assert.equal(query.ticket, 'one');
+  assert.equal(view.switching, 2);
+  assert.equal(view.dialPhase, 'connected');
+  assert.equal(view.diagnostics, undefined);
+  assert.equal(view.scenarios.selected, 1);
+  host.select(2);
+  assert.equal(query, pickRequest);
+  sample(3667500, 100, 200, { ticket: 'two', notice: '切换失败，已保留原场景' });
+  assert.equal(view.scenarios.selected, 1);
+  assert.equal(view.switching, 0);
+  assert.match(view.notice, /切换失败/);
+  assert.deepEqual(alerts, [], 'no alert on startup, stale replies or failed selection');
+  assert.doesNotMatch(api.diagnosticReport(view), /切换失败|保留原场景/);
+  assert.match(api.diagnosticReport(view), /场景序号：1/);
+  host.select(2);
+  const switched = { ticket: 'three', scenarios: { labels: ['A', 'B'], selected: 2 } };
+  sample(3668500, 150, 300, switched);
+  assert.equal(view.scenarios.selected, 2);
+  assert.equal(view.up, '—');
+  tick(1000);
+  sample(3669500, 200, 400, { ...switched, network: 'cellular' });
+  assert.equal(view.diagnostics.network, '蜂窝网络');
+  assert.equal(view.down, '—');
+  tick(1000);
+  sample(3675500, 300, 500, { ...switched, network: 'cellular' });
+  assert.equal(view.down, '—');
+  tick(1000);
+  sample(3676500, 350, 900, { ...switched, network: 'cellular' });
+  assert.equal(view.down, '400.0 B/s');
+  assert.equal(view.up, '50.0 B/s');
+  tick(1000);
+  sample(3677500, 350, 900, { ...switched, phase: 'waiting_network', network: 'private-value' });
+  assert.equal(view.title, '等待网络');
+  assert.equal(view.diagnostics.network, '—');
+  assert.equal(view.diagnostics.downloaded, '—');
+  assert.doesNotMatch(api.diagnosticReport(view), /private-value/);
+  assert.equal(view.scenarios.selected, 2);
+  assert.equal(view.connected, false);
+  const waitingRequest = query;
+  host.select(1);
+  assert.equal(query, waitingRequest, 'waiting must not grant a switch ticket');
+  host.hide();
+  host.show();
+  assert.equal(view.scenarios.selected, 2, 'keep selection during foreground reconciliation');
+  sample(3678000, 350, 900, { phase: 'backoff', scenarios: undefined });
+  assert.equal(view.scenarios.selected, 2);
+  assert.equal(view.connected, false);
+  tick(10000);
+  sample(3678500, 350, 900, switched);
+  assert.equal(view.scenarios.selected, 2);
+  assert.equal(view.downBits, '—');
+  await flushAlerts();
+  assert.deepEqual(alerts.splice(0), [[1702, '场景已切换'], [1701, '意外断线，正在重连'], [1701, '已重连']]);
+  console.log('Harmony home traffic and selection passed');
   processes.push('app:vpn');
   await tick();
   answer(query, 2);
   await tick();
   assert.equal(view.title, '会话状态待确认');
+  assert.equal(view.diagnostics, undefined);
   assert.equal(starts, 1);
   // A stalled OS lookup must not block foreground reconciliation indefinitely.
   const enumerate = kit.appManager.getRunningProcessInformation;
@@ -99,7 +277,7 @@ async function open() {
   await tick();
   const hidden = tick();
   host.hide();
-  assert.equal(timers.size, 0);
+  assert.equal(timers.size, 1); // UI paused, one background ownership poll
   resolveLookup([{ processName: 'app' }]);
   await hidden;
   assert.equal(starts, 1);
@@ -110,9 +288,12 @@ async function open() {
   await tick();
   await tick();
   assert.equal(starts, 2);
+  assert.equal(view.scenarios.selected, 0, 'new generation must not inherit a selection');
   answer({ ...query, generation: first.generation });
   assert.equal(view.title, '正在核对会话');
   answer(query);
+  await flushAlerts();
+  assert.deepEqual(alerts.splice(0), [[1701, '意外断线，正在重连'], [1701, '已重连']]);
   // A manual stop wins even if the process list arrives after it.
   kit.appManager.getRunningProcessInformation = () => new Promise(resolve => { resolveLookup = resolve; });
   await tick();
@@ -123,10 +304,14 @@ async function open() {
   await stopping;
   assert.equal(view.title, '正在断开');
   await tick(2000);
-  assert.equal(view.title, '断开结果待确认');
+  assert.equal(view.title, '正在断开');
+  assert.equal(view.dialPhase, 'working');
+  assert.deepEqual(alerts, [], 'manual stop cannot generate an outage');
+  kit.enabled = readOption;
   assert.equal(view.canStart, false);
   answer(query);
-  assert.equal(view.title, '断开结果待确认');
+  assert.equal(view.title, '正在断开');
+  assert.equal(view.dialPhase, 'working');
   host.close();
   resolveLookup([{ processName: 'app' }]);
   processes.push('app:vpn');
@@ -134,7 +319,8 @@ async function open() {
   assert.equal(starts, 2);
   assert.equal(stops, 1);
   host = await open();
-  assert.equal(view.title, '断开结果待确认');
+  assert.equal(view.title, '正在断开');
+  assert.equal(view.dialPhase, 'working');
   assert.equal(view.canStart, false);
   assert.equal(view.canStop, true);
   processes.pop();
@@ -149,6 +335,229 @@ async function open() {
   assert.equal(starts, 3);
   host.close();
   console.log('Harmony session lifecycle passed');
+
+  host = await open();
+  const launch = kit.vpnExtension.startVpnExtensionAbility;
+  let settle;
+  kit.vpnExtension.startVpnExtensionAbility = () => new Promise(resolve => { settle = resolve; });
+  const blocked = host.start();
+  await tick(45000);
+  assert.equal(view.canStart, true);
+  assert.equal(current, '');
+  kit.vpnExtension.startVpnExtensionAbility = launch;
+  await host.start();
+  const next = current;
+  settle();
+  await blocked;
+  assert.equal(current, next);
+  receipt = current;
+  answer(query);
+  const beforeLoss = starts;
+  const enabled = kit.enabled;
+  kit.enabled = () => false;
+  await tick(1000);
+  await tick(2000);
+  assert.equal(starts, beforeLoss);
+  assert.equal(view.canStart, true);
+  kit.enabled = enabled;
+  host.close();
+  console.log('Harmony late authorization and disabled reconnect passed');
+
+  let resumed = 0;
+  for (const action of ['hide', 'stop', 'confirm']) {
+    host = await open();
+    await host.start();
+    sample(1001, 0, 0, { reconnect: 2, ticket: 'exclusive' });
+    assert.equal(view.reconnect, 2);
+    await host.reconnect(2, 'expired', () => resumed++);
+    assert.equal(view.connected, true);
+    processes.push('app:vpn');
+    await host.reconnect(2, 'exclusive', () => resumed++);
+    assert.equal(resumed, 0);
+    assert.equal(view.canStart, false);
+    if (action === 'hide') { host.hide(); host.show(); await Promise.resolve(); }
+    if (action === 'stop') await host.stop();
+    processes.pop();
+    await tick(1500);
+    assert.equal(view.canStart, true);
+    assert.equal(resumed, action === 'confirm' ? 1 : 0);
+    host.close();
+  }
+  console.log('Harmony exclusive scenario reconnect confirmation passed');
+
+  // A confirmed session owns its background resources. Losing the process
+  // while hidden must neither launch a permission dialog nor discard intent.
+  const held = [];
+  const originalBind = kit.ExtensionBinding.sync;
+  const originalTask = kit.SessionKeepAlive.sync;
+  kit.ExtensionBinding.sync = token => held.push('bind:' + token);
+  kit.SessionKeepAlive.sync = token => held.push('task:' + token);
+  host = await open();
+  await host.start();
+  sample(1002, 1, 2);
+  assert.deepEqual(held, [], 'no successful connection receipt');
+  receipt = current;
+  const owner = current;
+  const priorStarts = starts;
+  host.hide();
+  sample(1003, 2, 3);
+  assert.deepEqual(held, ['bind:' + owner, 'task:' + owner]);
+  assert.equal(view.connected, false);
+  await tick(5000);
+  await tick(2000);
+  assert.equal(current, owner);
+  assert.equal(starts, priorStarts);
+  assert.equal(timers.size, 0);
+  host.show();
+  await tick(2000);
+  assert.equal(starts, priorStarts + 1);
+  receipt = current;
+  sample(1004, 5, 6);
+  assert.notEqual(current, owner);
+  // A later, independent loss can recover after a successful reconnect.
+  await tick(1000);
+  await tick(2000);
+  assert.equal(starts, priorStarts + 2);
+  await host.stop();
+  host.close();
+  kit.ExtensionBinding.sync = originalBind;
+  kit.SessionKeepAlive.sync = originalTask;
+  console.log('Harmony background ownership and repeated recovery passed');
+
+  const dropEvents = [];
+  const originalManager = kit.notificationManager;
+  let notify = true;
+  kit.enabled = (dir, key) => key === kit.Option.NotifyDrop ? notify : readOption(dir, key);
+  kit.notificationManager = { ...originalManager,
+    async publish(request) { dropEvents.push([request.id, request.content.normal.text]); },
+    async cancel(id) { dropEvents.push([id, 'cancel']); }
+  };
+  for (const outcome of ['connected', 'waiting', 'muted', 'failed', 'timeout', 'stop']) {
+    notify = true;
+    host = await open();
+    await host.start();
+    receipt = current;
+    sample(1100, 0, 0);
+    const before = starts;
+    host.hide();
+    if (outcome === 'waiting' || outcome === 'muted') {
+      sample(1200, 0, 0, { phase: 'waiting_network' });
+      await flushAlerts();
+      assert.deepEqual(dropEvents.splice(0), [[1701, '意外断线，正在重连']]);
+      notify = outcome !== 'muted';
+      await tick(10000);
+    }
+    await tick(2000);
+    await flushAlerts();
+    assert.equal(starts, before);
+    assert.equal(timers.size, 0);
+    assert.deepEqual(dropEvents.splice(0), [[1701, notify ? '连接已中断' : 'cancel']]);
+    if (outcome === 'failed') kit.vpnExtension.startVpnExtensionAbility = async () => { throw Error('denied'); };
+    let resume;
+    if (outcome === 'timeout') kit.vpnExtension.startVpnExtensionAbility = () => new Promise(r => { resume = r; });
+    host.show();
+    if (outcome === 'stop') {
+      await host.stop();
+    } else {
+      const recovery = tick(2000);
+      if (outcome === 'timeout') {
+        await flushAlerts();
+        await tick(45000);
+        resume();
+      }
+      await recovery;
+      if (outcome === 'failed' || outcome === 'timeout') {
+        assert.equal(view.canStart, true);
+        kit.vpnExtension.startVpnExtensionAbility = launch;
+        await host.start();
+      }
+      receipt = current;
+      sample(1500, 0, 0);
+    }
+    await flushAlerts();
+    const expected = outcome === 'stop' ? [[1701, 'cancel']] :
+      ['connected', 'waiting'].includes(outcome) ? [[1701, '已重连']] : [];
+    assert.deepEqual(dropEvents.splice(0), expected, outcome);
+    if (current) await host.stop();
+    await flushAlerts();
+    dropEvents.length = 0;
+    host.close();
+  }
+  console.log('Harmony deferred foreground recovery alerts passed');
+  for (const recovered of [true, false]) {
+    for (const muted of [true, false]) {
+      notify = true;
+      const observer = new kit.SessionNotices();
+      observer.connected('', 1, 4);
+      observer.lost('', true);
+      observer.lost('', true);
+      notify = !muted;
+      for (let i = 0; i < 2; i++) {
+        if (recovered) observer.connected('', 1, 5);
+        else observer.lost('', false);
+      }
+      await flushAlerts();
+      assert.deepEqual(dropEvents.splice(0), [[1701, '意外断线，正在重连'],
+        [1701, muted ? 'cancel' : recovered ? '已重连' : '连接已中断']]);
+    }
+  }
+  host = await open();
+  await host.start();
+  receipt = current;
+  sample(1100, 0, 0, { outages: 2 });
+  const change = JSON.stringify({ generation: current, request: '' });
+  reply(change);
+  const missed = query;
+  reply(change);
+  reply(JSON.stringify({ ...missed, phase: 'waiting_network', epoch: 4, outages: 3 }));
+  await flushAlerts();
+  assert.deepEqual(dropEvents, [], 'no replay on open or stale reply');
+  sample(1400, 0, 0, { epoch: 5, outages: 3 });
+  reply(change);
+  sample(1500, 0, 0, { epoch: 6, outages: 3 });
+  await flushAlerts();
+  assert.deepEqual(dropEvents, [[1701, '意外断线，正在重连'], [1701, '已重连']]);
+  await host.stop();
+  await flushAlerts();
+  host.close();
+  kit.notificationManager = originalManager;
+  console.log('Harmony outage completion, muted recovery and brief outage passed');
+
+  // A stop must also retire a notification whose publish is still in flight.
+  const posted = new Map([[1702, 'scene'], [9000, 'live view']]);
+  const cancelled = [];
+  const manager = kit.notificationManager;
+  kit.enabled = () => true;
+  for (const delayed of [false, true]) {
+    let finishPublish;
+    kit.notificationManager = { ...manager,
+      async publish(request) {
+        if (delayed) await new Promise(resolve => { finishPublish = resolve; });
+        posted.set(request.id, request.content.normal.text);
+      },
+      async cancel(id) { cancelled.push(id); posted.delete(id); }
+    };
+    host = await open();
+    await host.start();
+    receipt = current;
+    sample(1100, 0, 0);
+    tick(1000);
+    sample(1200, 0, 0, { phase: 'waiting_network' });
+    await flushAlerts();
+    if (!delayed) assert.equal(posted.get(1701), '意外断线，正在重连');
+    const stale = query;
+    await host.stop();
+    if (delayed) finishPublish();
+    answer(stale);
+    await flushAlerts();
+    assert.equal(view.title, '未连接');
+    assert.deepEqual([...posted.keys()], [1702, 9000], 'stop clears only the outage alert');
+    host.close();
+  }
+  assert.deepEqual(cancelled, [1701, 1701]);
+  kit.enabled = readOption;
+  kit.notificationManager = manager;
+  console.log('Harmony manual stop clears published and delayed reconnect alerts');
 
   const scene = fs.readFileSync('harmony/app/entry/src/main/ets/vpn/ScenarioSession.ets', 'utf8');
   let attempts = 0, commits = 0, fail = true;
@@ -173,11 +582,19 @@ async function open() {
   assert.equal(session.view.selected, 1);
   assert.match(session.status(), /切换失败/);
   assert.equal(attempts, 0);
+  kit.default.selectScenario = () => { throw Error('scenario requires reconnect'); };
+  await pick(2);
+  assert.equal(session.reconnect, 2);
+  assert.equal(session.view.selected, 1);
+  assert.equal(attempts, 0);
+  assert.equal(session.status(), '');
+  kit.default.selectScenario = () => { commits++; };
   fail = false;
   const ticket = session.ticket;
   await pick(2);
   await Promise.resolve();
   assert.equal(session.view.selected, 2);
+  assert.equal(session.reconnect, 0);
   assert.match(session.status(), /保存失败/);
   await pick(1, ticket);
   assert.equal(commits, 1);
@@ -197,11 +614,14 @@ async function open() {
   const code = ts.transpileModule(extension, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
   }).outputText;
+  // Node exits successfully when only an unresolved promise remains.
+  const watchdog = setTimeout(() => { throw new Error('extension queue stalled'); }, 10000);
   let epoch = 1, calls = 0, finish, release;
   const order = [];
   Object.assign(kit, {
     ScenarioSession: api.ScenarioSession, VpnExtensionAbility: class {}, NetworkEvents: class { stop() {} },
-    refresh: () => ({ type: 'wifi' }), record() {}
+    systemDateTime: { getUptime: () => 1000, TimeType: { STARTUP: 0 } },
+    refresh: () => ({ type: 'wifi', index: 1 }), record() {}
   });
   const status = () => JSON.stringify({ state: { phase: 'connected', epoch },
     scenarios: { labels: ['A', 'B'], selected: 1 }, delay: -1 });
@@ -211,12 +631,37 @@ async function open() {
     release: () => new Promise(resolve => { release = resolve; })
   });
   new Function('exports', 'require', code)(api, () => kit);
+  const idle = new api.default();
+  kit.rpc = { RemoteObject: class {} };
+  let bindStops = 0;
+  kit.vpnExtension.stopVpnExtensionAbility = async () => bindStops++;
+  idle.onCreate({ parameters: { bindOnly: true } });
+  assert.equal(idle.onConnect({}), idle.onConnect({}));
+  idle.onDestroy();
+  assert.equal(bindStops, 1);
+  assert.equal(idle.handle, 0);
   const vpn = new api.default();
   vpn.context = { filesDir: '' };
   vpn.session = 'active';
   vpn.handle = 1;
   vpn.intent = { current: () => 'active', confirm() {}, retire() {} };
   vpn.vpn = { destroy() { order.push('destroy'); } };
+  let finishProbe;
+  kit.default.probeEgress = () => new Promise(resolve => { finishProbe = resolve; });
+  const reports = [];
+  vpn.bus = {send: (_, data) => reports.push(JSON.parse(data)), close() {}};
+  vpn.lease = { phase: 'connected', epoch };
+  const request = {generation: 'active', request: 'probe', probe: true, ticket: vpn.scenes.ticket, epoch};
+  const firstCheck = vpn.answer(JSON.stringify(request));
+  vpn.lease.epoch++;
+  finishProbe(egress);
+  await firstCheck;
+  assert.equal(reports.length, 0);
+  vpn.lease.epoch = epoch;
+  kit.default.probeEgress = async () => egress;
+  await vpn.answer(JSON.stringify(request));
+  assert.equal(reports[0].egress, egress);
+  vpn.bus = undefined;
   const before = commits;
   const active = vpn.reconcile('check');
   const selection = vpn.reconcile('selection', { epoch, ticket: vpn.scenes.ticket, selection: 2 });
@@ -249,7 +694,7 @@ async function open() {
   };
   for (const [stage, input, expected] of [
     ['profile_read', '/private/profile password=secret', 'profile_read'],
-    ['profile_read', 'selection decryption failed', 'profile_read huks_decrypt'],
+    ['profile_read', 'Profile authentication failed', 'profile_read huks_decrypt'],
     ['profile_prepare', 'underlay bind failed: secret', 'profile_prepare network_bind'],
     ['engine_start', 'exit readiness failed', 'engine_start exit_readiness']
   ]) {
@@ -274,5 +719,143 @@ async function open() {
   kit.default.recover = async () => status();
   await waiting.reconcile('retry');
   assert.equal(confirmations, 1);
+  const snapshots = [];
+  waiting.bus = { send(_, raw) { snapshots.push(JSON.parse(raw)); } };
+  const readSnapshot = async () => {
+    await waiting.answer(JSON.stringify({ generation: 'active', request: 'read' }));
+    return snapshots.pop().outages;
+  };
+  assert.equal(await readSnapshot(), 0, 'startup retries are not outages');
+  for (const phase of ['waiting_network', 'backoff', 'backoff', 'connected']) {
+    kit.default.recover = async () => JSON.stringify({ ...JSON.parse(status()), state: { phase, epoch } });
+    await waiting.reconcile('retry');
+  }
+  assert.equal(await readSnapshot(), 1, 'one outage retained across retries and recovery');
+  clearTimeout(watchdog);
   console.log('Harmony failure redaction and readiness receipt passed');
 })().catch(err => { console.error(err); process.exitCode = 1; });
+
+// Reload the module against the same directory, as on a cold UI restart.
+function testSettings() {
+  const dir = fs.mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'xdial-display-'));
+  const fileIo = {
+    OpenMode: fs.constants, accessSync: fs.existsSync, readTextSync: path => fs.readFileSync(path, 'utf8'),
+    openSync: path => ({ fd: fs.openSync(path, 'w') }), writeSync: fs.writeSync, fsyncSync: fs.fsyncSync,
+    closeSync: file => fs.closeSync(file.fd), renameSync: fs.renameSync, unlinkSync: fs.unlinkSync
+  };
+  const reload = () => loadModule('DisplaySettings', { fileIo });
+  try {
+    const settings = reload();
+    assert.equal(settings.readMode(dir), 'bytes');
+    for (const value of ['hidden', 'bits', 'bytes']) {
+      settings.saveMode(dir, value);
+      assert.equal(reload().readMode(dir), value);
+    }
+    for (const op of ['writeSync', 'fsyncSync', 'renameSync']) {
+      const original = fileIo[op];
+      fileIo[op] = () => {
+        if (op === 'writeSync') return 1;
+        throw new Error('storage unavailable');
+      };
+      assert.throws(() => settings.saveMode(dir, 'bits'));
+      fileIo[op] = original;
+      assert.deepEqual(fs.readdirSync(dir), ['speed-mode.v1']);
+      assert.equal(settings.readMode(dir), 'bytes');
+    }
+    const prefs = loadModule('ConnectionSettings', { fileIo, ...settings });
+    assert.equal(prefs.enabled(dir, prefs.Option.OnDrop), true);
+    for (const key of [prefs.Option.NotifyDrop, prefs.Option.NotifyScene]) {
+      assert.equal(prefs.enabled(dir, key), false, 'new installations start with alerts off');
+      prefs.setOption(dir, key, true);
+      assert.equal(loadModule('ConnectionSettings', {fileIo}).enabled(dir, key), true);
+      prefs.setOption(dir, key, false);
+    }
+    const dataUse = loadModule('DataUse', {});
+    for (const [english, statement] of [[false, '通知默认关闭，在本机产生。'],
+      [true, 'Notifications are off by default and created on the device.']]) {
+      assert.ok(dataUse.dataUseSections(english).some(section => section.points.includes(statement)));
+    }
+    prefs.setOption(dir, prefs.Option.OnNetwork, false);
+    prefs.setOption(dir, prefs.Option.OnOpen, true);
+    assert.equal(prefs.takeColdLaunch(dir), true);
+    assert.equal(prefs.takeColdLaunch(dir), false);
+    assert.equal(loadModule('ConnectionSettings', {fileIo}).enabled(dir, prefs.Option.OnNetwork), false);
+    fs.writeFileSync(dir + '/speed-mode.v1', 'unknown');
+    assert.throws(() => settings.readMode(dir));
+    settings.saveMode(dir, 'bits');
+    assert.equal(reload().readMode(dir), 'bits');
+  } finally {
+    fs.rmSync(dir, { recursive: true });
+  }
+}
+
+function testRedaction() {
+  const logs = [];
+  const logger = loadModule('vpn/RecoveryLog', { hilog: { info: (...args) => logs.push(args) } });
+  const secret = 'private-value';
+  logger.record(secret, secret, 42, secret, 3, secret);
+  logger.record(secret, 'check', 42, 'connected', secret, secret);
+  assert.equal(logs.length, 0);
+  logger.record(secret, secret, 42, 'connected', 3, secret);
+  logger.record(secret, 'stop', 42);
+  logger.record(secret, 'failed profile_read huks_decrypt');
+  logger.record(secret, 'failed profile_read ' + secret);
+  assert.equal(logs.length, 3);
+  assert.deepEqual(logs[2].slice(3), ['failed profile_read huks_decrypt']);
+  assert.deepEqual(logs[0].slice(3), ['connected', 3]);
+  assert.deepEqual(logs[1].slice(3), ['stop']);
+  assert.ok(!JSON.stringify(logs).includes(secret));
+  for (const invalid of [secret, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(kit.trafficTotal(invalid), '—');
+  }
+}
+testSettings();
+testRedaction();
+console.log('Harmony settings persistence and diagnostic redaction passed');
+
+const history = new kit.SessionHistory();
+history.observe('未连接', 1);
+history.observe('private-value', 2);
+assert.deepEqual(history.recent(), []);
+history.observe('正在连接', 3);
+history.observe('正在连接', 4);
+assert.deepEqual(history.recent().map(event => event.time), [3]);
+for (let i = 0; i < 20; i++) history.observe(i % 2 ? '未连接' : '已连接', 5 + i);
+assert.equal(history.recent().length, 12);
+assert.equal(history.recent()[0].time, 24);
+assert.doesNotMatch(api.diagnosticReport(view), /private-value|时间线|对象计数/);
+
+const { DialMotion } = loadModule('DialMotion', {});
+const wheel = new DialMotion();
+wheel.begin(0, 0);
+wheel.drag(4, 2);
+assert.equal(wheel.rotation, 0);
+for (const [index, angle] of wheel.angles.entries()) {
+  wheel.begin(4.65 * Math.cos(angle), 4.65 * Math.sin(angle));
+  assert.equal(wheel.active, index);
+  for (let n = 1; n <= 12; n++) {
+    wheel.drag(4.65 * Math.cos(angle + n / 2), 4.65 * Math.sin(angle + n / 2));
+  }
+  const stopAngle = (angle * 180 / Math.PI + wheel.rotation) % 360;
+  assert.ok(stopAngle > 24 && stopAngle < 25);
+  wheel.release();
+  for (let frame = 0; frame < 60; frame++) wheel.advance(1 / 60, false);
+  assert.equal(wheel.rotation, 0);
+}
+const pulls = [];
+for (let frame = 0; frame < 600 && pulls.length < 6; frame++) {
+  const before = wheel.active;
+  wheel.advance(1 / 60, true);
+  if (before < 0 && wheel.active >= 0) pulls.push(wheel.active);
+}
+assert.deepEqual(pulls, [1, 0, 3, 2, 0, 4]);
+console.log('Harmony rotary dial limits, return and working sequence passed');
+const layout = loadModule('HomeLayout', {});
+assert.equal(layout.splitHome(390, 840), false);
+assert.equal(layout.splitHome(840, 390), true);
+assert.equal(layout.splitHome(1024, 1366), true);
+assert.equal(layout.dialSize(390, 840), 250);
+assert.ok(layout.dialSize(840, 390) <= 180);
+const language = loadModule('Language', {});
+assert.equal(language.localize('已连接', 'en'), 'Connected');
+assert.equal(language.localize('已连接', 'zh'), '已连接');

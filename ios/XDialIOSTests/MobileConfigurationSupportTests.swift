@@ -15,6 +15,59 @@ final class MobileConfigurationSupportTests: XCTestCase {
         }
     }
 
+    func testChinaListsAreRecognizedByFileName() {
+        let china = [
+            "https://e.test/geosite-cn.srs", "https://e.test/a/geoip-cn.srs?v=1", "https://e.test/geo/geosite/cn.srs",
+            "https://e.test/china_ip_list.txt", "https://e.test/accelerated-domains.china.conf", "https://e.test/chnroutes2.txt",
+        ]
+        let other = [
+            "https://e.test/geosite/geolocation-!cn.srs", "https://e.test/geosite/geolocation-%21cn.srs", "https://e.test/geosite-geolocation-not-cn.srs",
+            "https://e.test/restricted.srs", "https://e.test/cnn.srs", "https://cn.e.test/rules.srs", "",
+        ]
+        for url in china { XCTAssertTrue(RuleSet(id: "r", name: "r", type: "url", url: url).isChinaList, url) }
+        for url in other { XCTAssertFalse(RuleSet(id: "r", name: "r", type: "url", url: url).isChinaList, url) }
+        XCTAssertFalse(RuleSet(id: "r", name: "geosite-cn.srs", type: "manual").isChinaList)
+        var inverted = RuleSet(id: "r", name: "r", type: "url", url: china[0])
+        inverted.invert = true
+        XCTAssertFalse(inverted.isChinaList, "取反后匹配的是国内以外")
+    }
+
+    func testDomesticTemplatesSendChinaListsDirect() {
+        func remote(_ id: String, _ file: String) -> RuleSet {
+            RuleSet(id: id, name: id, type: "url", url: "https://e.test/\(file)")
+        }
+        func routes(_ scenario: Scenario) -> [String] {
+            scenario.bindings.filter { !RuleSet.isConnectivityTestRuleID($0.ruleSetID) }
+                .map { "\($0.ruleSetID)>\($0.lineID)" }
+        }
+        let preset = [
+            remote("sites", "geosite-cn.srs"), remote("overseas", "geolocation-!cn.srs"), remote("ips", "geoip-cn.srs"),
+        ]
+        let domestic = Profile.templateDomestic(
+            ruleSetIDs: ["intranet"], remoteRuleSets: preset, vpnLineID: "vpn", directLineID: "direct")
+        XCTAssertEqual(routes(domestic), ["intranet>vpn", "sites>direct", "overseas>vpn", "ips>direct"])
+        XCTAssertEqual(domestic.defaultLineID, "vpn")
+
+        let withProxy = Profile.templateDomesticSS(
+            ruleSetIDs: ["intranet"], remoteRuleSets: preset, vpnLineID: "vpn", ssLineID: "ss", directLineID: "direct")
+        XCTAssertEqual(routes(withProxy), ["intranet>vpn", "sites>direct", "overseas>ss", "ips>direct"])
+        XCTAssertEqual(withProxy.defaultLineID, "ss")
+
+        var outside = remote("outside", "geosite-cn.srs")
+        outside.invert = true
+        let inverted = Profile.templateDomestic(
+            ruleSetIDs: [], remoteRuleSets: [outside], vpnLineID: "vpn", directLineID: "direct")
+        XCTAssertEqual(routes(inverted), ["outside>vpn"])
+        XCTAssertEqual(inverted.defaultLineID, "direct")
+
+        // 没有国内名单时保持原来的含义：第一条远程规则走 VPN，其余直连。
+        let blocked = Profile.templateDomestic(
+            ruleSetIDs: [], remoteRuleSets: [remote("restricted", "restricted.srs"), remote("more", "more.srs")],
+            vpnLineID: "vpn", directLineID: "direct")
+        XCTAssertEqual(routes(blocked), ["restricted>vpn"])
+        XCTAssertEqual(blocked.defaultLineID, "direct")
+    }
+
     func testExportMarksAndRemovesSensitiveConfiguration() throws {
         var profile = Profile.bootstrap()
         let privateGroup = try JSONDecoder().decode(

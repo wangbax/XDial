@@ -1,0 +1,56 @@
+{
+  "color": [
+    {
+      "name": "canvas",
+      "value": "#15181A"
+    },
+    {
+      "name": "surface",
+      "value": "#23272A"
+    },
+    {
+      "name": "ink",
+      "value": "#EDF0F1"
+    },
+    {
+      "name": "accent",
+      "value": "#A2B3BC"
+    },
+    {
+      "name": "success",
+      "value": "#6FCB9B"
+    },
+    {
+      "name": "ink_secondary",
+      "value": "#9BA6AB"
+    },
+    {
+      "name": "hairline",
+      "value": "#363C40"
+    },
+    {
+      "name": "account_chevron",
+      "value": "#6C777C"
+    },
+    {
+      "name": "dial_ink",
+      "value": "#FFFFFF"
+    },
+    {
+      "name": "dial_face",
+      "value": "#39464A"
+    },
+    {
+      "name": "surface_muted",
+      "value": "#1D2123"
+    },
+    {
+      "name": "warning",
+      "value": "#E0B265"
+    },
+    {
+      "name": "danger",
+      "value": "#FF6B5E"
+    }
+  ]
+}

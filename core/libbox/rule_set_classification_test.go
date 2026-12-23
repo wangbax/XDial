@@ -5,6 +5,8 @@ package libbox
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"runtime"
 	"testing"
 
 	"github.com/kafeifei/xdial/core/config"
@@ -62,6 +64,37 @@ func TestClassifyNERuleSetSourceAndBinary(t *testing.T) {
 				t.Fatalf("binary classification: got %q, want %q", got, test.want)
 			}
 		})
+	}
+}
+
+// Validation runs inside the iOS / tvOS extension on demand starts and cache
+// refreshes, so a large domain list must be classified without unpacking it.
+func TestValidateLargeBinaryDomainListStaysPacked(t *testing.T) {
+	domains := make([]string, 110_000)
+	for i := range domains {
+		domains[i] = fmt.Sprintf("site-%06d.example", i)
+	}
+	source, err := json.Marshal(map[string]any{
+		"version": 2,
+		"rules":   []any{map[string]any{"domain_suffix": domains}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary := encodeRuleSetBinary(t, source)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	kind, err := validateNERuleSet(binary, "binary", maxNERuleSetBytes)
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kind != config.RuleSetMatchDomain {
+		t.Fatalf("classification: got %q, want %q", kind, config.RuleSetMatchDomain)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 4<<20 {
+		t.Fatalf("validation allocated %.1f MiB, want at most 4 MiB", float64(allocated)/(1<<20))
 	}
 }
 
