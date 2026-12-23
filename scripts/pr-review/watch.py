@@ -191,7 +191,9 @@ def _handoff_instructions(delegated: bool, ops_dir: Path, number: int, head_sha:
         scan = f"python3 {ops_dir}/scripts/pr-review/scan.py"
         return (
             f"- `needs_maintainer_ci_approval`：先只读看完 diff。作者是已验证的同事、改动不属于手册 §4.3 的保留事项、脚本没有可疑行为时，"
-            f"直接用 `{scan} approve-fork-ci {number} {head_sha} --delegated-decision` 放行。有可疑行为或命令拒绝时才打 `review:needs-maintainer` 标签并简要说明原因。\n",
+            f"直接用 `{scan} approve-fork-ci {number} {head_sha} --delegated-decision` 放行。有可疑行为或命令拒绝时才打 `review:needs-maintainer` 标签并简要说明原因。\n"
+            f"- `needs_maintainer`（授权开启前已转交，快照里 `delegated_decisions` 为 true）：当前提交上还没有管理员批准时，"
+            f"这是授权后的唯一一次重新审核。按下面 `needs_review` 的做法重新读 diff 并定下来，批准或退回；只有手册 §4.3 的保留事项才维持转交，不再重复汇报。\n",
             f"  - `product`：管理员已授权代决，按手册 §4.3 对照产品哲学自己定，不列选项、不等确认。\n"
             f"    - 符合：`--event APPROVE --kind product --verdict pass --delegated-decision`，正文写明依据、取舍和发版前要补的验证，然后运行 `{scan} merge {number} {head_sha}`。\n"
             f"    - 与产品哲学冲突、做法不对或关键证据不足：`--event REQUEST_CHANGES --kind product --verdict changes_requested`，写清冲突在哪条、怎样改可以接受、要补什么证据。\n"

@@ -647,7 +647,15 @@ class DelegatedDecisionTests(TestCase):
     WAIT = f"<!-- xdial-review head={SHA_A} base=main kind=product verdict=needs_maintainer -->"
     OLD = "2020-01-01T00:00:00Z"
 
-    def _run(self, command, pr, *, config=None, admins=("review-bot",), entries=None, posted=None):
+    MERGE_BASE = "d" * 40
+
+    def _run(self, command, pr, *, config=None, admins=("review-bot",), entries=None, posted=None, files=None):
+        def text(repo, sha, path):
+            before, after = (files or {})[path]
+            if after is None:
+                raise scan.CommandError("cannot read file")
+            return before if sha == self.MERGE_BASE else after
+
         def gh(cmd, *, stdin_text=None, timeout=None):
             if posted is not None:
                 posted.append(json.loads(stdin_text) if stdin_text else cmd)
@@ -661,6 +669,8 @@ class DelegatedDecisionTests(TestCase):
             mock.patch.object(scan, "fetch_branch_rules_state", return_value=(_xdial_main_rules(), False)),
             mock.patch.object(scan, "fetch_commit_changed_entries",
                               return_value=(entries or [{"filename": "ARCHITECTURE.md"}], False)),
+            mock.patch.object(scan, "fetch_merge_base", return_value=self.MERGE_BASE),
+            mock.patch.object(scan, "fetch_file_text", side_effect=text),
             mock.patch.object(scan, "fetch_commit_changed_files",
                               return_value=(scan.extract_changed_paths(entries or [{"filename": "tool.py"}]), False)),
             mock.patch.object(scan, "fetch_action_required_runs",
@@ -692,7 +702,6 @@ class DelegatedDecisionTests(TestCase):
                 self.assertEqual("--admin" in merged[0], fork)
 
     def test_delegation_needs_an_opted_in_current_admin_and_a_colleague(self):
-        signing = {"filename": "ios/project.yml", "patch": "@@ -1 +1 @@\n-  A: 1\n+    DEVELOPMENT_TEAM: OTHER"}
         cases = (
             (dict(), dict(config={}), "not enabled"),
             (dict(), dict(config={"delegated_decisions": "true"}), "not enabled"),
@@ -708,7 +717,6 @@ class DelegatedDecisionTests(TestCase):
              dict(admins=("review-bot", "alice")), "CHANGES_REQUESTED"),
             (dict(base_ref="xdial-beta"), dict(), "requires main"),
             (dict(), dict(entries=[{"filename": "docs/agent/pr-review.md"}]), "sensitive"),
-            (dict(), dict(entries=[signing]), "signing identity"),
         )
         for pr_args, run_args, message in cases:
             with self.subTest(pr=pr_args, run=run_args):
@@ -716,6 +724,30 @@ class DelegatedDecisionTests(TestCase):
                 with self.assertRaisesRegex(scan.CommandError, message):
                     self._approve(_make_pr(**{"pushed_at": self.OLD, **pr_args}), posted=posted, **run_args)
                 self.assertEqual(posted, [])
+        nested = "  com.apple.developer.networking.networkextension:\n"
+        project = lambda before, after: {"ios/project.yml": (before, after)}
+        for name, entries, files, message in (
+            ("team", [{"filename": "ios/project.yml", "status": "modified"}],
+             project("    DEVELOPMENT_TEAM: A\n", "    DEVELOPMENT_TEAM: B\n"), "signing identity"),
+            ("entitlement nested under an unchanged key", [{"filename": "ios/project.yml", "status": "modified"}],
+             project(nested + "    - packet-tunnel-provider\n", nested + "    - packet-tunnel-provider\n    - dns-proxy\n"),
+             "signing identity"),
+            ("renamed", [{"filename": "ios/project.yml", "status": "renamed", "previous_filename": "ios/app.yml"}],
+             project("", ""), "signing identity"),
+            ("added with signing", [{"filename": "macos/store.yml", "status": "added"}],
+             {"macos/store.yml": ("", "    CODE_SIGN_IDENTITY: X\n")}, "signing identity"),
+            ("unreadable", [{"filename": "ios/project.yml", "status": "modified"}],
+             {"ios/project.yml": ("x", None)}, "cannot read"),
+        ):
+            with self.subTest(name=name):
+                posted = []
+                with self.assertRaisesRegex(scan.CommandError, message):
+                    self._approve(_make_pr(pushed_at=self.OLD), entries=entries, files=files, posted=posted)
+                self.assertEqual(posted, [])
+        ok_files = project("sources:\n  - A.swift\n" + nested + "    - packet-tunnel-provider\n",
+                           "sources:\n  - A.swift\n  - B.swift\n" + nested + "    - packet-tunnel-provider\n")
+        self.assertEqual(self._approve(_make_pr(pushed_at=self.OLD), posted=[],
+                                       entries=[{"filename": "ios/project.yml", "status": "modified"}], files=ok_files), 0)
         for kind, extra in (("bug", []), ("aligned", []), ("product", ["--maintainer-confirmed"])):
             with self.subTest(kind=kind), self.assertRaisesRegex(scan.CommandError, "only applies"):
                 self._approve(_make_pr(pushed_at=self.OLD), *extra, kind=kind)
@@ -760,11 +792,10 @@ class DelegatedDecisionTests(TestCase):
         for path in ("ARCHITECTURE.md", "docs/agent/updates.md", "android/AndroidManifest.xml", "ios/project.yml",
                      "packaging/linux/install.sh", ".github/workflows/ci.yml"):
             self.assertFalse(scan.reserved_for_admin(path), path)
-        for patch, expected in (("+  - Sources/New.swift", False), ("   DEVELOPMENT_TEAM: X\n+  - New.swift", False),
-                                ("-    CODE_SIGN_IDENTITY: A", True), ("+PRODUCT_BUNDLE_IDENTIFIER: b", True),
-                                ("", True), (None, True)):
-            self.assertEqual(scan.changes_signing({"filename": "macos/store.yml", "patch": patch}), expected, patch)
-        self.assertFalse(scan.changes_signing({"filename": "core/sign.go", "patch": "+codesign"}))
+        self.assertEqual(scan.signing_blocks("a:\n  b: 1\n  com.apple.x:\n    - p\n  c: 2\nteam: t\n"),
+                         [("com.apple.x:", "- p"), ("team: t",)])
+        self.assertEqual(scan.signing_blocks("entitlements:\n- a\n- b\nother: 1\r\n"), [("entitlements:", "- a", "- b")])
+        self.assertFalse(scan.changes_signing("o/r", "m", "h", {"filename": "core/sign.go", "status": "modified"}))
 
     def test_delegated_fork_ci_is_limited_to_colleagues_and_unreserved_paths(self):
         command = ["approve-fork-ci", "72", SHA_A, "--delegated-decision"]
@@ -778,11 +809,61 @@ class DelegatedDecisionTests(TestCase):
             ({}, {"entries": [{"filename": ".github/workflows/ci.yml"}]}),
             ({}, {"entries": [{"filename": "scripts/pr-review/scan.py"}]}),
             ({"reviews": [_review(author="alice", state="CHANGES_REQUESTED")]}, {"admins": ("review-bot", "alice")}),
+            ({"base_ref": "xdial-beta"}, {}),
+            ({}, {"entries": [{"filename": "ios/project.yml", "status": "modified"}],
+                  "files": {"ios/project.yml": ("    DEVELOPMENT_TEAM: A\n", "    DEVELOPMENT_TEAM: B\n")}}),
+            ({}, {"entries": [{"filename": "ios/project.yml", "status": "modified"}],
+                  "files": {"ios/project.yml": ("x", None)}}),
         ):
             posted = []
             with self.subTest(pr=pr_args, run=run_args), self.assertRaisesRegex(scan.CommandError, "delegated scope"):
                 self._run(command, _make_pr(**pr_args), posted=posted, **run_args)
             self.assertEqual(posted, [])
+
+    def test_enabling_delegation_wakes_earlier_hand_offs_exactly_once(self):
+        wait = _review(body=self.WAIT, submitted_at="2026-12-01T11:00:00Z")
+        label = ["review:needs-maintainer"]
+        runs = [{"id": 9, "name": "CI", "created_at": "2026-12-01T10:00:00Z"}]
+        sensitive = ["scripts/build.sh"]
+        for name, pr_args, kwargs in (
+            ("product hand-off", dict(reviews=[wait], labels=label), {}),
+            ("sensitive fork CI", dict(labels=label, checks=[], reviews=[]),
+             dict(action_required_runs=runs, changed_files=sensitive)),
+        ):
+            with self.subTest(name=name):
+                off = _evaluate_pr(_make_pr(**pr_args), now=NOW, **kwargs)
+                on = _evaluate_pr(_make_pr(**pr_args), now=NOW, delegated=True, **kwargs)
+                self.assertFalse(off["needs_agent"])
+                self.assertTrue(on["needs_agent"])
+                self.assertFalse(on["retryable"])
+                self.assertNotEqual(off["fingerprint"], on["fingerprint"])
+                for other in (dict(author_association="COLLABORATOR"), dict(base_ref="xdial-beta")):
+                    variant = {**pr_args, **other}
+                    if "reviews" in variant and "base_ref" in other:
+                        variant["reviews"] = [_review(body=self.WAIT.replace("base=main", "base=xdial-beta"),
+                                                      submitted_at="2026-12-01T11:00:00Z")]
+                    quiet = _evaluate_pr(_make_pr(**variant), now=NOW, delegated=True, **kwargs)
+                    self.assertFalse(quiet["needs_agent"], other)
+                    self.assertEqual(quiet["fingerprint"], _evaluate_pr(
+                        _make_pr(**variant), now=NOW, **kwargs)["fingerprint"])
+        # The 48 hour reminder was already used up before delegation was enabled.
+        pr = _make_pr(reviews=[wait], labels=label, pushed_at="2026-11-25T00:00:00Z")
+        client, writer = _make_mock_client(2)
+        with sqlite3.connect(":memory:") as db:
+            watch.init_db(db)
+            watch._record_sent_sla_kinds(db, 72, SHA_A, ["maintainer_sla_48h"], NOW.isoformat())
+            for minutes in (0, 45, 90):
+                scanned = (NOW + timedelta(minutes=minutes)).isoformat()
+                waiting = _evaluate_pr(pr, now=NOW + timedelta(minutes=minutes))
+                self.assertEqual(watch.process_report(db, client, {"scanned_at": scanned, "prs": [waiting]}, ROOT)["dispatched"], [])
+            woken = _evaluate_pr(pr, now=NOW + timedelta(minutes=90), delegated=True)
+            for minutes in (91, 150, 300):
+                scanned = (NOW + timedelta(minutes=minutes)).isoformat()
+                result = watch.process_report(db, client, {"scanned_at": scanned, "prs": [woken]}, ROOT)
+                self.assertEqual(result["dispatched"], [72] if minutes == 91 else [])
+        sent = [json.loads(line) for line in writer.getvalue().splitlines() if line.strip()]
+        self.assertEqual(len(sent), 1)
+        self.assertIn("授权后的唯一一次重新审核", sent[0]["params"]["message"])
 
     def test_prompt_decides_instead_of_asking_only_when_delegated(self):
         for delegated in (False, True):

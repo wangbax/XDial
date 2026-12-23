@@ -1550,6 +1550,7 @@ def evaluate_pr(
 
     action: str
     needs_agent: bool
+    wake_once = False
     needs_external_action = False
     reason: str
     anchor_time: datetime | None = head_pushed_at
@@ -1594,6 +1595,8 @@ def evaluate_pr(
         reason = "maintainer requested changes on current head; waiting for author update"
         anchor_time = parse_iso8601(decision.changes_requested_at) or anchor_time
     elif blocking_action_required:
+        # A hand-off made before delegation was enabled gets one fresh look.
+        wake_for_delegation = delegated and colleague and base_ref == "main"
         if fork_ci_safe:
             action = "needs_ci_approval"
             needs_agent = True
@@ -1601,7 +1604,8 @@ def evaluate_pr(
         else:
             action = "needs_maintainer_ci_approval"
             already_escalated = needs_maintainer_label_present or (marker is not None and marker.verdict == "needs_maintainer")
-            needs_agent = not already_escalated
+            needs_agent = not already_escalated or wake_for_delegation
+            wake_once = already_escalated and wake_for_delegation
             reason = "fork CI requires maintainer approval: " + "; ".join(fork_ci_block_reasons)
     elif mergeable.upper() == "CONFLICTING":
         # Authors resolve conflicts on their own; only the author SLA speaks up.
@@ -1657,7 +1661,10 @@ def evaluate_pr(
     elif marker.verdict == "needs_maintainer":
         if not maintainer_approved:
             action = "needs_maintainer"
-            needs_agent = False  # First transition notifies when marker is posted; SLA re-triggers at 48h.
+            # First transition notifies when marker is posted; SLA re-triggers at 48h.
+            # Under delegation the earlier hand-off is looked at once, whatever reminders were sent.
+            wake_once = delegated and colleague and base_ref == "main"
+            needs_agent = wake_once
             reason = "product/boundary change waiting for maintainer confirmation"
             anchor_time = parse_iso8601(marker.submitted_at) or anchor_time
         elif checks["failed_checks"]:
@@ -1726,7 +1733,7 @@ def evaluate_pr(
         reason = f"unhandled marker verdict: {marker.verdict}"
 
     base_needs_agent = needs_agent
-    retryable = base_needs_agent and action != "blocked_merge_gate"
+    retryable = base_needs_agent and action != "blocked_merge_gate" and not wake_once
 
     sla_alerts = evaluate_sla(
         action=action,
@@ -1768,6 +1775,8 @@ def evaluate_pr(
         "action_required_run_ids": sorted(int(r["id"]) for r in blocking_action_required if "id" in r),
         "sla_kinds": sla_kinds,
     }
+    if wake_once:
+        fingerprint_payload["delegated_wake"] = True
     fingerprint = hashlib.sha256(
         json.dumps(fingerprint_payload, sort_keys=True).encode("utf-8")
     ).hexdigest()[:16]
@@ -2476,23 +2485,67 @@ def requires_manual_review(path: str) -> bool:
     )
 
 
-# Project files mix ordinary build settings with the signing identity.
+# Project files mix ordinary build settings with the signing identity and the
+# entitlements, which can sit on lines that never mention a keyword themselves.
 SIGNING_FILE_SUFFIXES = ("project.yml", "store.yml", ".xcconfig", ".pbxproj")
 SIGNING_LINE_RE = re.compile(
-    r"code_?sign|development_?team|provisioning|entitlements|bundle_?identifier|bundleid|"
-    r"application-groups|com\.apple\.",
+    r"code_?sign|team|provisioning|entitlement|capabilit|bundle_?id|application-groups|"
+    r"keychain-access|networkextension|com\.apple\.",
     re.IGNORECASE,
 )
 
 
-def changes_signing(entry: dict[str, Any]) -> bool:
-    """True when a project file touches signing identity, or its patch cannot be read."""
-    if not any(normalize_path(path).endswith(SIGNING_FILE_SUFFIXES) for path in extract_changed_paths([entry])):
+def signing_file(entry: dict[str, Any]) -> bool:
+    return any(normalize_path(path).endswith(SIGNING_FILE_SUFFIXES) for path in extract_changed_paths([entry]))
+
+
+def signing_blocks(text: str) -> list[tuple[str, ...]]:
+    """Each signing-related line with everything nested under it, in file order."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    blocks: list[tuple[str, ...]] = []
+    for index, line in enumerate(lines):
+        if not SIGNING_LINE_RE.search(line):
+            continue
+        indent = len(line) - len(line.lstrip())
+        item = line.lstrip().startswith("- ")
+        block = [line.strip()]
+        for nested in lines[index + 1:]:
+            if not nested.strip():
+                continue
+            depth = len(nested) - len(nested.lstrip())
+            if depth > indent or (depth == indent and not item and nested.lstrip().startswith("- ")):
+                block.append(nested.strip())
+            else:
+                break
+        blocks.append(tuple(block))
+    return blocks
+
+
+def fetch_file_text(repo: str, sha: str, path: str) -> str:
+    return run_gh(["api", "--hostname", "github.com", "-H", "Accept: application/vnd.github.raw+json",
+                   f"repos/{repo}/contents/{quote(path, safe='/')}?ref={quote(sha, safe='')}"])
+
+
+def fetch_merge_base(repo: str, base_sha: str, head_sha: str) -> str:
+    raw = run_gh(["api", "--hostname", "github.com",
+                  f"repos/{repo}/compare/{quote(base_sha, safe='')}...{quote(head_sha, safe='')}?per_page=1"])
+    sha = str((json.loads(raw).get("merge_base_commit") or {}).get("sha") or "")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise CommandError("merge base cannot be verified")
+    return sha
+
+
+def changes_signing(repo: str, merge_base: str, head_sha: str, entry: dict[str, Any]) -> bool:
+    """True when a project file's signing identity or entitlements differ, or cannot be read."""
+    if not signing_file(entry):
         return False
-    patch = entry.get("patch")
-    if not isinstance(patch, str) or not patch:
+    status = entry.get("status")
+    if status == "renamed":
         return True
-    return any(line[:1] in "+-" and SIGNING_LINE_RE.search(line) for line in patch.splitlines() if line)
+    name = str(entry.get("filename") or "")
+    before = "" if status == "added" else fetch_file_text(repo, merge_base, name)
+    after = "" if status == "removed" else fetch_file_text(repo, head_sha, name)
+    return signing_blocks(before) != signing_blocks(after)
 
 
 def check_auto_review_scope(repo: str, pr: dict[str, Any], *, delegated: bool = False) -> None:
@@ -2506,8 +2559,11 @@ def check_auto_review_scope(repo: str, pr: dict[str, Any], *, delegated: bool = 
     vetoed = reserved_for_admin if delegated else requires_manual_review
     if truncated or not paths or any(vetoed(path) for path in paths):
         raise CommandError("sensitive or incomplete changes require maintainer review")
-    if delegated and any(changes_signing(entry) for entry in entries):
-        raise CommandError("signing identity changes require maintainer review")
+    signing = [entry for entry in entries if signing_file(entry)] if delegated else []
+    if signing:
+        merge_base = fetch_merge_base(repo, pr.get("baseRefOid") or "", pr["headRefOid"])
+        if any(changes_signing(repo, merge_base, pr["headRefOid"], entry) for entry in signing):
+            raise CommandError("signing identity changes require maintainer review")
     if REVIEWABLE_WORKFLOW in paths:
         check_workflow_change(repo, base_sha=pr.get("baseRefOid") or "", head_sha=pr["headRefOid"], paths=paths)
 
@@ -2597,6 +2653,7 @@ def cmd_post_review(args: argparse.Namespace) -> int:
                 branch_checks = live_branch_checks(args.repo, pr)
             live = evaluate_pr(
                 pr, reviewer=reviewer, maintainers=maintainers, **branch_checks,
+                delegated=delegation_active(config, reviewer, maintainers),
                 trusted_fork_authors=set(config.get("trusted_fork_authors", [])),
                 external_pr_policy=config.get("external_pr_policy", DEFAULT_EXTERNAL_PR_POLICY),
             )
@@ -2875,10 +2932,17 @@ def cmd_approve_fork_ci(args: argparse.Namespace) -> int:
             maintainers = fetch_maintainers(args.repo)
             reviewer = configured_reviewer(config, args.reviewer)
             decision = maintainer_decision(snapshot, maintainers=maintainers, reviewer=reviewer)
-            if (not delegation_active(config, reviewer, maintainers) or not verified_colleague(snapshot)
-                    or decision.incomplete or decision.changes_requested_at
-                    or files_truncated or not changed_files
-                    or any(path == REVIEWABLE_WORKFLOW or reserved_for_admin(path) for path in changed_files)):
+            outside = (not delegation_active(config, reviewer, maintainers) or not verified_colleague(snapshot)
+                       or decision.incomplete or decision.changes_requested_at
+                       or files_truncated or not changed_files
+                       or any(path == REVIEWABLE_WORKFLOW or reserved_for_admin(path) for path in changed_files))
+            if not outside:
+                try:
+                    # Same target branch, reserved path and signing checks as the approval itself.
+                    check_auto_review_scope(args.repo, snapshot, delegated=True)
+                except CommandError:
+                    outside = True
+            if outside:
                 raise CommandError("sensitive CI is outside the delegated scope; an admin must approve it")
             return
         decision = maintainer_decision(
