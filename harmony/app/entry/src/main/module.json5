@@ -14,7 +14,7 @@
       {
         "name": "EntryAbility",
         "backgroundModes": ["dataTransfer"],
-        "orientation": "auto_rotation",
+        "orientation": "auto_rotation_unspecified",
         "srcEntry": "./ets/entryability/EntryAbility.ets",
         "icon": "$media:app_icon",
         "label": "$string:app_name",
