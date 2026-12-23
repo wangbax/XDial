@@ -6,6 +6,13 @@ private struct RouteGroup: Identifiable {
     let domains: [String]
     let outbound: String
     var id: String { name }
+    var label: String {
+        switch outbound {
+        case "local": "MyIP"
+        case "preset": "按场景"
+        default: "直连"
+        }
+    }
 
     var icon: (String, Color) {
         switch name {
@@ -26,21 +33,24 @@ struct LocalRoutes: View {
     private var filter: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var groups: [RouteGroup] {
-        guard model.usesAI, let scene = model.scene else { return [] }
+        let automatic = model.mode == .automatic
+        guard model.usesAI || automatic, let scene = model.scene else { return [] }
         var result: [RouteGroup] = []
         for i in scene.bindings.indices {
             guard let rule = model.profile.ruleSets.first(where: { $0.id == scene.bindings[i].ruleSetID }) else { continue }
+            let override = model.selection?.usesMyIP == true && ["Gemini", "Claude"].contains(rule.name)
             result.append(RouteGroup(name: rule.name, index: i, domains: rule.domains,
-                                     outbound: scene.bindings[i].lineID))
+                                     outbound: automatic ? (override ? "local" : "preset") : scene.bindings[i].lineID))
         }
-        if model.mode == .ai {
-            result.append(RouteGroup(name: "其他请求", index: nil, domains: [], outbound: scene.defaultLineID))
+        if model.mode == .ai || automatic {
+            result.append(RouteGroup(name: "其他请求", index: nil, domains: [],
+                                     outbound: automatic ? "preset" : scene.defaultLineID))
         }
         return result
     }
 
     private func matching(_ group: RouteGroup) -> RouteGroup? {
-        let label = group.outbound == "local" ? "MyIP" : "直连"
+        let label = group.label
         if filter.isEmpty || group.name.localizedCaseInsensitiveContains(filter)
             || label.localizedCaseInsensitiveContains(filter) { return group }
         let matches = group.domains.filter { $0.localizedCaseInsensitiveContains(filter) }
@@ -51,7 +61,9 @@ struct LocalRoutes: View {
     var body: some View {
         let rows = groups.compactMap(matching)
         VStack(spacing: 0) {
-            if model.mode == .company, model.includeAI, let scenario = model.currentScenario {
+            if model.mode == .automatic {
+                automaticHeader
+            } else if model.mode == .company, model.includeAI, let scenario = model.currentScenario {
                 HStack(spacing: 10) {
                     Image(systemName: "building.2").foregroundStyle(XDialPalette.accent)
                     Text(scenario.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
@@ -61,7 +73,15 @@ struct LocalRoutes: View {
                 }.font(.callout).padding(14).background(XDialPalette.elevated)
                 LocalDivider()
             }
-            if model.mode == .myIP && !model.nodes.isEmpty {
+            if model.mode == .automatic && model.selection == nil {
+                ContentUnavailableView("自动选场景", systemImage: "globe.asia.australia",
+                                       description: Text(model.surveyStatus))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.mode == .automatic && model.scene == nil && !model.needsUpstream {
+                ContentUnavailableView("使用原版场景规则", systemImage: "checkmark.circle",
+                                       description: Text("此地区无需额外的 MyIP 线路。"))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.mode == .myIP && !model.nodes.isEmpty {
                 let lines = model.nodes.filter {
                     filter.isEmpty || "\($0.name) \($0.socksServer):\($0.socksPort)".localizedCaseInsensitiveContains(filter)
                 }
@@ -105,6 +125,29 @@ struct LocalRoutes: View {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder private var automaticHeader: some View {
+        if let selection = model.selection, let scenario = model.currentScenario {
+            HStack(spacing: 11) {
+                Image(systemName: "arrow.triangle.branch").font(.system(size: 16))
+                    .foregroundStyle(XDialPalette.accent).frame(width: 32, height: 32)
+                    .background(XDialPalette.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 7) {
+                        Text(scenario.name).fontWeight(.semibold).lineLimit(1)
+                        Text(scenario.vpn ? "公司 VPN" : "无需 VPN").font(.caption)
+                            .foregroundStyle(XDialPalette.textSecondary)
+                    }
+                    Text(selection.usesMyIP ? "Gemini 和 Claude 走 MyIP，其他请求按场景分流。" :
+                            "当前所有请求按场景分流。中国大陆、香港和澳门的 Gemini 和 Claude 自动走 MyIP。")
+                        .font(.callout).foregroundStyle(XDialPalette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }.padding(.horizontal, 14).padding(.vertical, 10).background(XDialPalette.elevated)
+            LocalDivider()
         }
     }
 
@@ -213,12 +256,12 @@ struct LocalRoutes: View {
             }
             .buttonStyle(.plain).allowsHitTesting(!isDefault && filter.isEmpty)
             .accessibilityLabel(isDefault ? group.name : (open ? "折叠 " : "展开 ") + group.name)
-            if model.locked {
+            if model.locked || model.mode == .automatic {
                 let proxy = group.outbound == "local"
                 let color = proxy ? XDialPalette.upload : XDialPalette.accent
                 HStack(spacing: 4) {
-                    Image(systemName: proxy ? "network" : "arrow.up.right")
-                    Text(proxy ? "MyIP" : "直连")
+                    Image(systemName: proxy ? "network" : group.outbound == "preset" ? "arrow.triangle.branch" : "arrow.up.right")
+                    Text(group.label)
                 }
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(color).frame(width: 70, height: 22)
@@ -252,7 +295,7 @@ struct LocalRoutes: View {
             }
             Text("域名后缀").frame(width: 116, alignment: .leading)
                 .foregroundStyle(XDialPalette.textSecondary)
-            Text(group.outbound == "local" ? "MyIP" : "直连").frame(width: 135)
+            Text(group.label).frame(width: 135)
                 .foregroundStyle(XDialPalette.textSecondary)
         }
         .font(.system(size: 12))

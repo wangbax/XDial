@@ -60,11 +60,12 @@ swiftc -O -target "$(uname -m)-apple-macos15.0" -D XDIAL_LOCAL \
     -framework Libbox -framework Foundation -framework Security \
     -framework SystemConfiguration -framework IOKit -framework Network \
     -lresolv -lz -lc++ \
-    macos/Shared/{JSONValue,ProviderDiagnosticsIPC,LineAddressFamily}.swift \
+    macos/Shared/{JSONValue,ProviderDiagnosticsIPC,LineAddressFamily,NetworkEpochSwitchCoordinator}.swift \
     apple/Home/ScenarioSelectionPolicy.swift \
     macos/Sources/XDial/{Models,XDialPalette,XDialBrandPalette,RotaryDial}.swift \
     macos/Sources/XDial/{ApplicationLaunchPolicy,SettingsDockProxyProtocol,SettingsDockProxyCoordinator}.swift \
     macos/Sources/XDial/{StandaloneLineLatencyService,SettingsSearchField,LineDiagnosticsView}.swift \
+    macos/Sources/XDial/{WiFiSSIDMonitor,WiFiSSIDAccessPolicy,WiFiLinkState}.swift \
     macos/Local/*.swift -o "$app/Contents/MacOS/XDial"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --deep --strict "$app"

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/kafeifei/xdial/core/config"
@@ -18,6 +19,14 @@ var errCompanyPreset = errors.New("company preset or offline rules are unavailab
 // Do not accept arbitrary VPN endpoints from an imported proxy profile. The
 // company bundle is read independently and never contains user credentials.
 func loadCompanyPreset(dir string) (*config.Profile, error) {
+	seed, err := loadCompanySeed(dir)
+	if err != nil {
+		return nil, err
+	}
+	return seed.Profile, nil
+}
+
+func loadCompanySeed(dir string) (*seedcheck.Seed, error) {
 	if !filepath.IsAbs(dir) {
 		return nil, errCompanyPreset
 	}
@@ -57,19 +66,31 @@ func loadCompanyPreset(dir string) (*config.Profile, error) {
 	if line := p.VPNLine(); line == nil || line.VPNServer == "" || !line.Enabled || line.VPNUsername != "" || line.VPNPassword != "" {
 		return nil, errCompanyPreset
 	}
-	return p, nil
+	return seed, nil
 }
 
 func CompanyScenarios(directory string) (string, error) {
-	p, err := loadCompanyPreset(directory)
+	seed, err := loadCompanySeed(directory)
 	if err != nil {
 		return "", err
 	}
+	p := seed.Profile
 	selected := p.ActiveScenarioID
 	var choices []map[string]any
 	for _, s := range p.Scenarios {
 		p.ActiveScenarioID = s.ID
-		choices = append(choices, map[string]any{"id": s.ID, "name": s.Name, "vpn": p.ActiveVPNLine() != nil, "preferred": selected == s.ID, "rules": len(s.Bindings)})
+		var regions []string
+		for code, id := range seed.Regions {
+			if id == s.ID {
+				regions = append(regions, code)
+			}
+		}
+		slices.Sort(regions)
+		choices = append(choices, map[string]any{
+			"id": s.ID, "name": s.Name, "vpn": p.ActiveVPNLine() != nil,
+			"preferred": selected == s.ID, "rules": len(s.Bindings),
+			"ssids": s.MatchSSIDs, "regions": regions,
+		})
 	}
 	raw, err := json.Marshal(choices)
 	return string(raw), err
@@ -92,27 +113,35 @@ func StartMyIPProxy(profileJSON string, port int) (*Libbox, error) {
 // StartCompanyProxy starts the existing in-process AnyConnect runtime only
 // for a scenario that needs it. No VPN authentication is attempted at launch.
 func StartCompanyProxy(directory, scenarioID, systemDNSJSON, aiJSON, username, password string, port int) (*Libbox, error) {
-	p, err := loadCompanyPreset(directory)
+	raw, vpn, err := localCompanyProfile(directory, scenarioID, systemDNSJSON, aiJSON, port)
 	if err != nil {
 		return nil, err
+	}
+	return startLoopback(raw, vpn, username, password)
+}
+
+func localCompanyProfile(directory, scenarioID, systemDNSJSON, aiJSON string, port int) ([]byte, *config.Line, error) {
+	p, err := loadCompanyPreset(directory)
+	if err != nil {
+		return nil, nil, err
 	}
 	p.ActiveScenarioID = scenarioID
 	var dns []string
 	if json.Unmarshal([]byte(systemDNSJSON), &dns) != nil || p.ActiveScenario() == nil {
-		return nil, errCompanyPreset
+		return nil, nil, errCompanyPreset
 	}
 	var ai *config.Profile
 	if aiJSON != "" {
 		ai, err = config.ParseProfile([]byte(aiJSON))
 		if err != nil {
-			return nil, errors.New("invalid AI profile")
+			return nil, nil, errors.New("invalid AI profile")
 		}
 	}
 	raw, err := config.GenerateLocalCompany(p, ai, port, dns)
 	if err != nil {
-		return nil, errors.New("company scenario could not be prepared")
+		return nil, nil, errors.New("company scenario could not be prepared")
 	}
-	return startLoopback(raw, p.ActiveVPNLine(), username, password)
+	return raw, p.ActiveVPNLine(), nil
 }
 
 func startLoopback(raw []byte, vpn *config.Line, username, password string) (*Libbox, error) {

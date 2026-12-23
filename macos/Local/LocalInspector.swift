@@ -32,12 +32,11 @@ struct LocalInspector: View {
     @State private var reset: Task<Void, Never>?
 
     private var modes: [(AccessMode, String)] {
-        var choices: [(AccessMode, String)] = [(.ai, "AI 分流"), (.myIP, "MyIP 代理")]
-        if !model.scenarios.isEmpty { choices.append((.company, "公司网络")) }
-        return choices
+        if model.scenarios.isEmpty { return [(.ai, "AI 分流"), (.myIP, "MyIP 代理")] }
+        return [(.automatic, "自动"), (.ai, "AI 分流"), (.myIP, "MyIP"), (.company, "公司网络")]
     }
 
-    private var compact: Bool { model.mode == .company && model.includeAI }
+    private var compact: Bool { model.mode == .automatic || (model.mode == .company && model.includeAI) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -76,6 +75,7 @@ struct LocalInspector: View {
                         Text("接入方式").fontWeight(.medium)
                         LocalSegments(title: "接入方式", selection: $model.mode, choices: modes,
                                       prominent: true).disabled(model.locked)
+                        if model.mode == .automatic { automaticStatus }
                         if model.mode == .company {
                             Picker("公司场景", selection: $model.scenarioID) {
                                 ForEach(model.scenarios) { choice in
@@ -100,6 +100,36 @@ struct LocalInspector: View {
             }.padding(.horizontal, 13).padding(.vertical, compact ? 10 : 13)
         }
         .onDisappear { reset?.cancel() }
+    }
+
+    private var automaticStatus: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: model.selection?.network.wifiScenario == nil ? "globe.asia.australia" : "wifi")
+                    .foregroundStyle(XDialPalette.accent)
+                Text(model.selection == nil ? "自动选场景" : model.currentScenario?.name ?? "自动选场景")
+                    .fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                LocalIconButton(symbol: "arrow.clockwise", label: "重新检测出口") { model.requestSurvey() }
+            }
+            if let choice = model.selection {
+                Text(choice.reason).foregroundStyle(XDialPalette.textSecondary)
+            }
+            if !model.surveyStatus.isEmpty {
+                Text(model.surveyStatus).foregroundStyle(XDialPalette.warning)
+            }
+            if model.pendingLogin != nil {
+                Button("登录公司 VPN") { model.showVPNLogin = true }.buttonStyle(.link)
+            }
+            if model.hasWiFiRules && (model.wifiAccess == .permissionRequired || model.wifiAccess == .denied) {
+                Button("允许读取 Wi-Fi 名称以优先匹配场景") { model.requestWiFiAccess() }
+                    .buttonStyle(.link).font(.caption)
+            } else if model.hasWiFiRules && model.wifiAccess == .unavailable {
+                Text("Wi-Fi 名称不可用，按出口地区选择").font(.caption)
+            }
+        }
+        .padding(.horizontal, 10).padding(.bottom, 9).padding(.top, 3)
+        .background(XDialPalette.elevated, in: RoundedRectangle(cornerRadius: 7))
     }
 
     private var upstream: some View {

@@ -211,12 +211,14 @@ private struct VPNLogin: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Label("连接公司 VPN", systemImage: "lock.shield").font(.title3.bold())
-            Text(model.currentScenario?.name ?? "").foregroundStyle(XDialPalette.textSecondary)
+            Text(model.loginScenario?.name ?? "").foregroundStyle(XDialPalette.textSecondary)
             Form {
                 TextField("公司账号", text: $username)
                 SecureField("密码", text: $password)
             }
-            Text("仅用于本次 VPN 连接。连接后，本机其他进程也可以通过此端口访问公司网络。")
+            Text(model.mode == .automatic ?
+                 "仅在本次运行会话内用于公司 VPN 自动切换，停止后清除。连接后，本机其他进程也可通过此端口访问公司网络。" :
+                 "仅用于本次 VPN 连接。连接后，本机其他进程也可以通过此端口访问公司网络。")
                 .font(.caption).foregroundStyle(XDialPalette.textSecondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()

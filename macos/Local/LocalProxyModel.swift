@@ -1,18 +1,12 @@
 import AppKit
 import Libbox
 import SwiftUI
-import SystemConfiguration
 
 enum AccessMode: String {
+    case automatic = "自动场景"
     case ai = "AI 分流"
     case myIP = "MyIP 代理"
     case company = "公司网络"
-}
-
-struct CompanyScenario: Decodable, Identifiable {
-    let id, name: String
-    let vpn, preferred: Bool
-    let rules: Int
 }
 
 @MainActor
@@ -25,9 +19,33 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     @Published var message: String?
     @Published var portText = UserDefaults.standard.string(forKey: "listenPort") ?? "5181"
 
-    @Published var useTUN = false
+    @Published var useTUN = UserDefaults.standard.bool(forKey: "lastUsedTUN")
     private var tunnel: LibboxLocalTunnel?
-    @Published var mode: AccessMode = .ai
+    @Published var mode: AccessMode = .ai {
+        didSet {
+            guard mode != oldValue else { return }
+            UserDefaults.standard.set(mode.rawValue, forKey: "accessMode")
+            configureAutomaticSelection()
+        }
+    }
+    @Published private(set) var selection: LocalSelection?
+    @Published private(set) var surveyStatus = ""
+    @Published private(set) var wifiAccess: WiFiSSIDAccessState = .checking
+    @Published private(set) var pendingLogin: LocalSelection?
+    private var credentials: (user: String, password: String)?
+    private var survey: Task<Void, Never>?
+    private var surveyDue = Date.distantPast
+    private var lastNetwork: LocalNetwork?
+    private var switchGuard = ScenarioAutoSwitchGuard()
+    private var ssid: String?
+    private lazy var wifi = WiFiSSIDMonitor(onSettling: { [weak self] in
+        self?.surveyDue = Date().addingTimeInterval(2)
+    }, onUpdate: { [weak self] ssid, access, _, _ in
+        self?.wifiAccess = access
+        self?.ssid = ssid
+        self?.surveyDue = .distantPast
+    })
+    var loginRequested: (() -> Void)?
     @Published var includeAI = true
     @Published private(set) var scenarios: [CompanyScenario] = []
     @Published var scenarioID = ""
@@ -65,14 +83,16 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     private var companyPath: String { Bundle.main.resourceURL?.appendingPathComponent("Company").path ?? "" }
     var currentScenario: CompanyScenario? { scenarios.first { $0.id == scenarioID } }
     var usesAI: Bool { mode == .ai || (mode == .company && includeAI) }
-    var needsUpstream: Bool { mode == .myIP || usesAI }
-    var requiresVPN: Bool { mode == .company && currentScenario?.vpn == true }
+    var needsUpstream: Bool { mode == .myIP || usesAI || (mode == .automatic && selection?.usesMyIP == true) }
+    var requiresVPN: Bool { (mode == .company || mode == .automatic) && currentScenario?.vpn == true }
     var locked: Bool { running || connecting || applyingProxy }
     var canStart: Bool {
         !locked && (!needsUpstream || upstream != nil) && (mode != .company || currentScenario != nil)
+            && (mode != .automatic || selection != nil)
     }
     var actionTitle: String {
         if connecting { return "正在连接…" }
+        if mode == .automatic && !running && selection == nil { return "等待识别网络" }
         if useTUN { return running ? "停止 TUN" : (requiresVPN ? "连接 VPN 和 TUN" : "启动 TUN") }
         if running { return requiresVPN ? "断开 VPN" : "停止代理" }
         return requiresVPN ? "连接公司 VPN" : "启动代理"
@@ -103,13 +123,8 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
         scenarios = choices
         scenarioID = (choices.first { $0.preferred && $0.vpn } ?? choices.first { $0.vpn } ?? choices[0]).id
         includeAI = upstream != nil
-    }
-
-    private func systemDNS() -> String? {
-        guard let state = SCDynamicStoreCopyValue(nil, "State:/Network/Global/DNS" as CFString) as? [String: Any],
-              let servers = state[kSCPropNetDNSServerAddresses as String] as? [String], !servers.isEmpty,
-              let data = try? JSONEncoder().encode(servers) else { return nil }
-        return String(decoding: data, as: UTF8.self)
+        let saved = UserDefaults.standard.string(forKey: "accessMode").flatMap(AccessMode.init(rawValue:))
+        mode = saved ?? (choices.contains { !($0.regions ?? []).isEmpty } ? .automatic : .ai)
     }
 
     func readV2Ray() {
@@ -205,8 +220,23 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     }
 
     func connect(username: String = "", password: String = "") {
-        guard canStart else { return }
         showVPNLogin = false
+        if mode == .automatic, running, let pendingLogin {
+            guard pendingLogin.network == readNetwork() else { requestSurvey(); return }
+            credentials = (username, password)
+            self.pendingLogin = nil
+            surveyStatus = "正在重新确认网络…"
+            requestSurvey()
+            return
+        }
+        guard canStart else { return }
+        let automatic = mode == .automatic ? selection : nil
+        if let automatic, automatic.network != readNetwork() {
+            selection = nil
+            requestSurvey()
+            message = "网络有变化，正在重新识别。"
+            return
+        }
         guard let port = Int(portText), (1024...65535).contains(port) else {
             message = "本地端口应在 1024 到 65535 之间。"
             return
@@ -218,13 +248,15 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
         }
         let mode = mode, path = companyPath, scene = scenarioID, vpn = requiresVPN
         let useTUN = useTUN
-        let dns = mode == .company || useTUN ? systemDNS() : ""
+        let dns = automatic?.network.dns ?? (mode == .company || useTUN ? LocalNetwork.systemDNS() : "")
         guard let dns else {
             message = "未获取到系统 DNS，请检查网络后重试。"
             return
         }
         let profileJSON: String
-        if needsUpstream {
+        if automatic != nil {
+            profileJSON = needsUpstream ? automaticNode : ""
+        } else if needsUpstream {
             guard let data = try? JSONEncoder().encode(profile) else {
                 message = "无法读取当前分流设置。"
                 return
@@ -240,6 +272,16 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
             let (started, session, failure) = await Task.detached(priority: .userInitiated) {
                 () -> (LibboxLibbox?, LibboxLocalTunnel?, String?) in
                 var error: NSError?
+                if let automatic {
+                    if useTUN {
+                        let session = LibboxStartAutomaticTUN(path, scene, dns, automatic.region, profileJSON,
+                                                             username, password, automatic.network.interface, port, &error)
+                        return (session?.engine(), session, error?.localizedDescription)
+                    }
+                    let box = LibboxStartAutomaticProxy(path, scene, dns, automatic.region, profileJSON,
+                                                        username, password, port, &error)
+                    return (box, nil, nil)
+                }
                 if useTUN {
                     let session = LibboxStartLocalTUN(mode == .company ? path : "", scene, dns,
                                                        profileJSON, username, password, port, mode == .myIP, &error)
@@ -247,6 +289,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
                 }
                 let box: LibboxLibbox?
                 switch mode {
+                case .automatic: return (nil, nil, "网络尚未识别。")
                 case .ai: box = LibboxStartLocalProxy(profileJSON, port, &error)
                 case .myIP: box = LibboxStartMyIPProxy(profileJSON, port, &error)
                 case .company:
@@ -261,6 +304,8 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
                 message = vpn ? "公司 VPN 连接失败，请检查账号、网络和本机端口。" : "启动失败，请检查端口、线路和场景设置。"
                 return
             }
+            if automatic != nil, vpn { credentials = (username, password) }
+            UserDefaults.standard.set(useTUN, forKey: "lastUsedTUN")
             tunnel = session
             engine = started
             vpnReady = vpn && started.companyVPNReady()
@@ -279,7 +324,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
                         self.message = self.useTUN ? "TUN 连接或 DNS 检查失败，已停止接管。可切回系统代理。" : "连接已中断，请重新启动。"
                         return
                     }
-                    if vpn { self.vpnReady = engine.companyVPNReady() }
+                    if self.requiresVPN { self.vpnReady = engine.companyVPNReady() }
                     let active = LocalSystemProxy.active(port: port)
                     if active != self.systemProxyActive { self.systemProxyActive = active }
                 }
@@ -326,6 +371,9 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     func stop() {
         guard !applyingProxy, let engine, let port = Int(portText), applyProxy(false, port: port) else { return }
         systemProxyActive = false
+        credentials = nil
+        pendingLogin = nil
+        showVPNLogin = false
         monitor?.cancel()
         monitor = nil
         vpnReady = false
@@ -339,6 +387,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
         self.engine = nil
         startedAt = nil
         diagnosticTransaction = nil
+        if mode == .automatic { configureAutomaticSelection() }
         stateChanged?()
     }
 
@@ -351,7 +400,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     func allowDiagnosticsProbe() -> Bool { true }
     func diagnosticLineName(_ id: String) -> String? { profile.lines.first { $0.id == id }?.name }
     func diagnosticRuleName(_ entry: ProviderConnectionEntry) -> String? {
-        guard !useTUN, usesAI, let bindings = scene?.bindings, bindings.indices.contains(entry.rule - 1) else { return nil }
+        guard mode != .automatic, !useTUN, usesAI, let bindings = scene?.bindings, bindings.indices.contains(entry.rule - 1) else { return nil }
         return profile.ruleSets.first { $0.id == bindings[entry.rule - 1].ruleSetID }?.name
     }
 
@@ -359,5 +408,166 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
         guard let engine, diagnosticTransaction == transactionID else { return [] }
         let raw = engine.connectionLog(transactionID, enabled: enabled)
         return try JSONDecoder().decode([ProviderConnectionEntry].self, from: Data(raw.utf8))
+    }
+}
+
+extension LocalProxyModel {
+    private var automaticNode: String {
+        guard let upstream, let data = try? JSONEncoder().encode(upstream) else { return "" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private func readNetwork() -> LocalNetwork? {
+        LocalNetwork.current(ssid: ssid, scenarios: scenarios)
+    }
+
+    var loginScenario: CompanyScenario? {
+        if let pendingLogin { return scenarios.first { $0.id == pendingLogin.scenarioID } }
+        return currentScenario
+    }
+
+    var hasWiFiRules: Bool { scenarios.contains { !($0.ssids ?? []).isEmpty } }
+
+    func requestWiFiAccess() {
+        if wifi.requestAuthorizationAndRefresh() == .openSystemSettings,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func requestSurvey() {
+        surveyDue = .distantPast
+    }
+
+    private func configureAutomaticSelection() {
+        survey?.cancel()
+        survey = nil
+        selection = nil
+        pendingLogin = nil
+        lastNetwork = nil
+        switchGuard = ScenarioAutoSwitchGuard()
+        ssid = nil
+        surveyStatus = ""
+        guard mode == .automatic else {
+            if hasWiFiRules { wifi.stop() }
+            return
+        }
+        if hasWiFiRules { wifi.start() }
+        surveyStatus = "正在识别网络…"
+        requestSurvey()
+        survey = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.surveyNetwork()
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            }
+        }
+    }
+
+    private func surveyNetwork() async {
+        guard mode == .automatic, !connecting, !showVPNLogin, !applyingProxy else { return }
+        guard let network = readNetwork() else {
+            surveyStatus = running ? "等待网络恢复，保留当前场景" : "等待网络连接"
+            if !running { selection = nil }
+            lastNetwork = nil
+            pendingLogin = nil
+            return
+        }
+        let changed = network != lastNetwork
+        guard changed || Date() >= surveyDue else { return }
+        let session = diagnosticTransaction
+        if changed {
+            if !running { selection = nil }
+            pendingLogin = nil
+            lastNetwork = network
+            // Let the address, resolver and Wi-Fi observations settle together.
+            surveyStatus = "正在识别网络…"
+            do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
+        }
+        guard !Task.isCancelled, network == readNetwork(), !connecting, !showVPNLogin else { return }
+        surveyDue = Date().addingTimeInterval(300)
+        let region = await Task.detached(priority: .utility) { () -> String? in
+            var error: NSError?
+            let code = LibboxProbeLocalRegion(network.dns, network.interface, &error)
+            return error == nil ? code : nil
+        }.value
+        guard !Task.isCancelled, mode == .automatic, !connecting, !showVPNLogin,
+              session == diagnosticTransaction, network == readNetwork() else { requestSurvey(); return }
+        guard let target = LocalSelection.choose(network: network, region: region, scenarios: scenarios) else {
+            surveyStatus = running ? "出口识别失败，保留当前场景并重试" : "暂时无法识别出口，稍后重试"
+            if !running { selection = nil }
+            surveyDue = Date().addingTimeInterval(15)
+            return
+        }
+        guard let engine, let previous = selection, let session, target.needsReload(from: previous) else {
+            applySelection(target)
+            return
+        }
+        if target.usesMyIP && upstream == nil {
+            surveyStatus = "缺少 MyIP 线路，仍在使用原场景"
+            return
+        }
+        if previous.network == network, previous.policyID != target.policyID,
+           !switchGuard.mayAutoSwitch(to: target.policyID, network: network.identity) {
+            surveyStatus = "同一网络的判断有变化，暂时保留当前场景"
+            surveyDue = Date().addingTimeInterval(60)
+            return
+        }
+        let vpn = scenarios.first { $0.id == target.scenarioID }?.vpn == true
+        if vpn && credentials == nil {
+            let prompt = pendingLogin != target
+            pendingLogin = target
+            surveyStatus = "等待公司 VPN 登录，保留当前场景"
+            if prompt { showVPNLogin = true; loginRequested?() }
+            return
+        }
+        guard let port = Int(portText) else { return }
+        let path = companyPath, node = target.usesMyIP ? automaticNode : "", tunnelMode = useTUN
+        let login = vpn ? credentials : nil
+        surveyStatus = "正在准备新场景…"
+        let prepared = await Task.detached(priority: .userInitiated) { () -> Bool in
+            do {
+                try engine.prepareLocalScenario(path, scene: target.scenarioID, dnsJSON: network.dns,
+                    country: target.region, nodeJSON: node, username: login?.user ?? "",
+                    password: login?.password ?? "", underlay: network.interface, port: port, tunnel: tunnelMode)
+                return true
+            } catch { return false }
+        }.value
+        guard !Task.isCancelled, diagnosticTransaction == session, readNetwork() == network else {
+            if prepared { try? engine.abortPreparedSwitch() }
+            requestSurvey()
+            return
+        }
+        guard prepared else {
+            surveyStatus = "切换失败，保留当前场景"
+            if vpn && !requiresVPN {
+                credentials = nil
+                pendingLogin = target
+                surveyStatus = "VPN 连接失败，保留当前场景"
+            } else { surveyDue = Date().addingTimeInterval(30) }
+            return
+        }
+        do {
+            try engine.commitPreparedSwitch()
+        } catch {
+            try? engine.abortPreparedSwitch()
+            surveyStatus = "切换失败，保留当前场景"
+            surveyDue = Date().addingTimeInterval(30)
+            return
+        }
+        if previous.network == network, previous.policyID != target.policyID {
+            switchGuard.note(from: previous.policyID, to: target.policyID, network: network.identity)
+        }
+        applySelection(target)
+        vpnReady = vpn && engine.companyVPNReady()
+        // This also drains the old Box's traffic; never block the window on it.
+        await Task.detached { try? engine.retireCommittedSwitch() }.value
+    }
+
+    private func applySelection(_ choice: LocalSelection) {
+        selection = choice
+        scenarioID = choice.scenarioID
+        pendingLogin = nil
+        surveyStatus = ""
+        stateChanged?()
     }
 }

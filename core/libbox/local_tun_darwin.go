@@ -189,9 +189,29 @@ func localTunProfile(directory, scenarioID, dnsJSON, profileJSON string, port in
 }
 
 func configureLocalTun(box *Libbox, underlay string, fd int) error {
+	snapshots, index, err := localInterfaces(underlay)
+	if err != nil {
+		return err
+	}
+	if err := box.platform.setNetworkInterfaces(snapshots); err != nil {
+		return tunNetwork
+	}
+	box.SetDefaultInterface(underlay, index)
+	box.SetUnderlayInterfaceBinding(true)
+	box.SetTunFD(fd)
+	// The helper owns routes and DNS. Never flush system DNS on teardown.
+	box.platform.opener = func(o *tun.Options, po option.TunPlatformOptions) (tun.Tun, error) {
+		o.EXP_ExternalConfiguration = true
+		return box.platform.defaultTunOpener(o, po)
+	}
+	box.vpn = engine.NewVPNClientWithSocketControl(box.platform.AutoDetectInterfaceControl)
+	return nil
+}
+
+func localInterfaces(underlay string) ([]platformNetworkInterfaceSnapshot, int, error) {
 	interfaces, err := net.Interfaces()
 	if err != nil {
-		return tunNetwork
+		return nil, 0, tunNetwork
 	}
 	var snapshots []platformNetworkInterfaceSnapshot
 	var index int
@@ -202,23 +222,9 @@ func configureLocalTun(box *Libbox, underlay string, fd int) error {
 		snapshots = append(snapshots, platformNetworkInterfaceSnapshot{Name: i.Name, Index: i.Index, Type: "other"})
 	}
 	if index == 0 {
-		return tunNetwork
+		return nil, 0, tunNetwork
 	}
-	if err := box.platform.setNetworkInterfaces(snapshots); err != nil {
-		return tunNetwork
-	}
-	box.SetDefaultInterface(underlay, index)
-	box.SetUnderlayInterfaceBinding(true)
-	box.SetTunFD(fd)
-	// Only the helper owns host configuration. In particular, do not run a
-	// system-wide DNS cache flush when tearing down the borrowed descriptor.
-	box.platform.opener = func(o *tun.Options, po option.TunPlatformOptions) (tun.Tun, error) {
-		o.EXP_ExternalConfiguration = true
-		return box.platform.defaultTunOpener(o, po)
-	}
-	// AnyConnect also owns sockets outside the sing-box dialer.
-	box.vpn = engine.NewVPNClientWithSocketControl(box.platform.AutoDetectInterfaceControl)
-	return nil
+	return snapshots, index, nil
 }
 
 // Only one control byte can advance each phase. A failed check closes the
@@ -266,8 +272,12 @@ func (t *LocalTunnel) supervise() {
 }
 
 func StartLocalTUN(directory, scenarioID, dnsJSON, profileJSON, username, password string, port int, global bool) (*LocalTunnel, error) {
+	return startLocalTUN(directory, scenarioID, dnsJSON, profileJSON, username, password, port, global, "")
+}
+
+func startLocalTUN(directory, scenarioID, dnsJSON, profileJSON, username, password string, port int, global bool, expectedInterface string) (*LocalTunnel, error) {
 	underlay, err := engine.DetectUnderlayInterface(context.Background())
-	if err != nil {
+	if err != nil || (expectedInterface != "" && underlay != expectedInterface) {
 		return nil, tunNetwork
 	}
 	raw, vpn, err := localTunProfile(directory, scenarioID, dnsJSON, profileJSON, port, global, underlay)
@@ -296,7 +306,12 @@ func StartLocalTUN(directory, scenarioID, dnsJSON, profileJSON, username, passwo
 	if err = configureLocalTun(t.box, underlay, fd); err != nil {
 		return nil, err
 	}
-	if vpn != nil {
+	if expectedInterface != "" {
+		// Recovery and a future Wi-Fi change may use a different interface
+		// than the initial Box. Never bind new VPN sockets to a retired Box.
+		t.box.vpn = engine.NewVPNClientWithSocketControl(bindLocalVPN)
+		err = t.box.startLocalAutomatic(raw, vpn, username, password)
+	} else if vpn != nil {
 		err = t.box.Start(vpn.VPNServer, username, password, string(raw))
 	} else {
 		err = t.box.StartStandalone(string(raw))

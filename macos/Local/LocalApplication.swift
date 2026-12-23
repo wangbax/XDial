@@ -26,6 +26,7 @@ final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         installKeyboardCommands()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         model.stateChanged = { [weak self] in self?.updateMenu() }
+        model.loginRequested = { [weak self] in self?.showWindow() }
         model.readV2Ray()
         model.loadCompany()
         updateMenu()
