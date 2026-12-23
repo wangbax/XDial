@@ -98,6 +98,27 @@ enum XDialPalette {
         highContrastDark: XDialBrandPalette.disabledHighContrastDarkHex
     )
 
+    #if XDIAL_LOCAL
+    static let download = adaptive(
+        light: XDialBrandPalette.downloadLightHex,
+        dark: XDialBrandPalette.downloadDarkHex,
+        highContrastLight: XDialBrandPalette.downloadHighContrastLightHex,
+        highContrastDark: XDialBrandPalette.downloadHighContrastDarkHex
+    )
+    static let upload = adaptive(
+        light: XDialBrandPalette.uploadLightHex,
+        dark: XDialBrandPalette.uploadDarkHex,
+        highContrastLight: XDialBrandPalette.uploadHighContrastLightHex,
+        highContrastDark: XDialBrandPalette.uploadHighContrastDarkHex
+    )
+    static let duration = adaptive(
+        light: XDialBrandPalette.durationLightHex,
+        dark: XDialBrandPalette.durationDarkHex,
+        highContrastLight: XDialBrandPalette.durationHighContrastLightHex,
+        highContrastDark: XDialBrandPalette.durationHighContrastDarkHex
+    )
+    #endif
+
     private static func adaptive(
         light: UInt32,
         dark: UInt32,

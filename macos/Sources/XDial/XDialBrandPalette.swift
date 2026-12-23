@@ -5,16 +5,16 @@ import AppKit
 /// color system from the SwiftUI surfaces.
 enum XDialBrandPalette {
     #if XDIAL_LOCAL
-    // The standalone app and its Dock helper use the same indigo palette.
-    static let accentLightHex: UInt32 = 0x3451D1
-    static let accentDarkHex: UInt32 = 0x9DB8FF
-    static let accentHighContrastLightHex: UInt32 = 0x1537AC
-    static let accentHighContrastDarkHex: UInt32 = 0xC7D9FF
+    // The standalone app and its Dock helper use the same mineral teal palette.
+    static let accentLightHex: UInt32 = 0x007F78
+    static let accentDarkHex: UInt32 = 0x49D6C7
+    static let accentHighContrastLightHex: UInt32 = 0x00554E
+    static let accentHighContrastDarkHex: UInt32 = 0x91FFF1
 
-    static let selectionLightHex: UInt32 = 0x5042CC
-    static let selectionDarkHex: UInt32 = 0xB5AEFF
-    static let selectionHighContrastLightHex: UInt32 = 0x34239C
-    static let selectionHighContrastDarkHex: UInt32 = 0xDBD6FF
+    static let selectionLightHex: UInt32 = 0x00776F
+    static let selectionDarkHex: UInt32 = 0x4BDFD0
+    static let selectionHighContrastLightHex: UInt32 = 0x00493F
+    static let selectionHighContrastDarkHex: UInt32 = 0x9EFFF4
     #else
     static let accentLightHex: UInt32 = 0x3F5C69
     static let accentDarkHex: UInt32 = 0xA2B3BC
@@ -27,8 +27,29 @@ enum XDialBrandPalette {
     static let selectionHighContrastDarkHex: UInt32 = 0xD6DADC
     #endif
 
+    #if XDIAL_LOCAL
+    static let successLightHex: UInt32 = 0x128257
+    static let successDarkHex: UInt32 = 0x62D8A3
+    static let dangerLightHex: UInt32 = 0xD63840
+    static let dangerDarkHex: UInt32 = 0xFF8188
+    static let downloadLightHex: UInt32 = 0x2478EC
+    static let downloadDarkHex: UInt32 = 0x76AAFF
+    static let downloadHighContrastLightHex: UInt32 = 0x124989
+    static let downloadHighContrastDarkHex: UInt32 = 0xC2DDFF
+    static let uploadLightHex: UInt32 = 0x7255D9
+    static let uploadDarkHex: UInt32 = 0xAC98FF
+    static let uploadHighContrastLightHex: UInt32 = 0x452F93
+    static let uploadHighContrastDarkHex: UInt32 = 0xE0D7FF
+    static let durationLightHex: UInt32 = 0xBC6B0E
+    static let durationDarkHex: UInt32 = 0xFFBB74
+    static let durationHighContrastLightHex: UInt32 = 0x834504
+    static let durationHighContrastDarkHex: UInt32 = 0xFFE3BB
+    #else
     static let successLightHex: UInt32 = 0x3D5D46
     static let successDarkHex: UInt32 = 0x91AD98
+    static let dangerLightHex: UInt32 = 0x884139
+    static let dangerDarkHex: UInt32 = 0xD98C7D
+    #endif
     static let successHighContrastLightHex: UInt32 = 0x2F4C36
     static let successHighContrastDarkHex: UInt32 = 0xB8CCBC
 
@@ -37,53 +58,51 @@ enum XDialBrandPalette {
     static let warningHighContrastLightHex: UInt32 = 0x64440F
     static let warningHighContrastDarkHex: UInt32 = 0xE4C083
 
-    static let dangerLightHex: UInt32 = 0x884139
-    static let dangerDarkHex: UInt32 = 0xD98C7D
     static let dangerHighContrastLightHex: UInt32 = 0x6F2C25
     static let dangerHighContrastDarkHex: UInt32 = 0xEFB0A4
 
     #if XDIAL_LOCAL
-    static let proxyOnlyLightHex: UInt32 = 0x7133BB
-    static let proxyOnlyDarkHex: UInt32 = 0xCCAAFF
+    static let proxyOnlyLightHex: UInt32 = 0x684AC9
+    static let proxyOnlyDarkHex: UInt32 = 0xBBA7FF
     static let proxyOnlyHighContrastLightHex: UInt32 = 0x501E92
     static let proxyOnlyHighContrastDarkHex: UInt32 = 0xE3CAFF
 
-    static let canvasLightHex: UInt32 = 0xEFF3FF
-    static let canvasDarkHex: UInt32 = 0x10172C
-    static let canvasHighContrastLightHex: UInt32 = 0xE5EBFF
-    static let canvasHighContrastDarkHex: UInt32 = 0x080D1F
+    static let canvasLightHex: UInt32 = 0xF2F4F7
+    static let canvasDarkHex: UInt32 = 0x14171D
+    static let canvasHighContrastLightHex: UInt32 = 0xE8EDF1
+    static let canvasHighContrastDarkHex: UInt32 = 0x090A0B
 
     static let surfaceLightHex: UInt32 = 0xFFFFFF
-    static let surfaceDarkHex: UInt32 = 0x1A2440
+    static let surfaceDarkHex: UInt32 = 0x1D2129
     static let surfaceHighContrastLightHex: UInt32 = 0xFFFFFF
-    static let surfaceHighContrastDarkHex: UInt32 = 0x142040
+    static let surfaceHighContrastDarkHex: UInt32 = 0x181C23
 
-    static let elevatedLightHex: UInt32 = 0xF6F8FF
-    static let elevatedDarkHex: UInt32 = 0x243155
-    static let elevatedHighContrastLightHex: UInt32 = 0xF1F5FF
-    static let elevatedHighContrastDarkHex: UInt32 = 0x1E2D58
+    static let elevatedLightHex: UInt32 = 0xF7F9FB
+    static let elevatedDarkHex: UInt32 = 0x262B35
+    static let elevatedHighContrastLightHex: UInt32 = 0xF2F5F7
+    static let elevatedHighContrastDarkHex: UInt32 = 0x242830
 
-    static let dividerLightHex: UInt32 = 0xC6D2EF
-    static let dividerDarkHex: UInt32 = 0x34466F
-    static let dividerHighContrastLightHex: UInt32 = 0x7082B0
-    static let dividerHighContrastDarkHex: UInt32 = 0x8197CD
+    static let dividerLightHex: UInt32 = 0xDFE4EB
+    static let dividerDarkHex: UInt32 = 0x353C49
+    static let dividerHighContrastLightHex: UInt32 = 0x8492A4
+    static let dividerHighContrastDarkHex: UInt32 = 0x828EA2
 
-    static let textPrimaryLightHex: UInt32 = 0x162347
-    static let textPrimaryDarkHex: UInt32 = 0xF1F5FF
-    static let textPrimaryHighContrastLightHex: UInt32 = 0x081334
+    static let textPrimaryLightHex: UInt32 = 0x161D29
+    static let textPrimaryDarkHex: UInt32 = 0xF0F3F9
+    static let textPrimaryHighContrastLightHex: UInt32 = 0x080F19
     static let textPrimaryHighContrastDarkHex: UInt32 = 0xFFFFFF
 
-    static let textSecondaryLightHex: UInt32 = 0x4A5C81
-    static let textSecondaryDarkHex: UInt32 = 0xB7C5E6
-    static let textSecondaryHighContrastLightHex: UInt32 = 0x283B63
-    static let textSecondaryHighContrastDarkHex: UInt32 = 0xDAE5FF
+    static let textSecondaryLightHex: UInt32 = 0x536178
+    static let textSecondaryDarkHex: UInt32 = 0xB1BCD0
+    static let textSecondaryHighContrastLightHex: UInt32 = 0x293950
+    static let textSecondaryHighContrastDarkHex: UInt32 = 0xE4EBF8
 
-    static let disabledLightHex: UInt32 = 0x596B90
-    static let disabledDarkHex: UInt32 = 0x91A3C9
-    static let disabledHighContrastLightHex: UInt32 = 0x495C81
-    static let disabledHighContrastDarkHex: UInt32 = 0xB0C0E7
+    static let disabledLightHex: UInt32 = 0x66758A
+    static let disabledDarkHex: UInt32 = 0x97A4BC
+    static let disabledHighContrastLightHex: UInt32 = 0x435066
+    static let disabledHighContrastDarkHex: UInt32 = 0xC4D0DC
 
-    static let iconHub = color(0xD4DEFF)
+    static let iconHub = color(0xBCEFE9)
     #else
     // 暮紫：只表示“仅本机 SOCKS5、不接管系统”的连接。
     static let proxyOnlyLightHex: UInt32 = 0x5A5182

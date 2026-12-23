@@ -53,6 +53,13 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
         return "仅处理发往本机端口的请求。"
     }
 
+    private(set) var startedAt: Date?
+
+    func trafficSnapshot() -> ProviderTrafficSnapshot? {
+        guard let engine else { return nil }
+        return try? JSONDecoder().decode(ProviderTrafficSnapshot.self, from: Data(engine.trafficTotals().utf8))
+    }
+
     private var monitor: Task<Void, Never>?
     private var engine: LibboxLibbox?
     private var companyPath: String { Bundle.main.resourceURL?.appendingPathComponent("Company").path ?? "" }
@@ -257,6 +264,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
             tunnel = session
             engine = started
             vpnReady = vpn && started.companyVPNReady()
+            startedAt = Date()
             diagnosticTransaction = UUID().uuidString
             portText = String(port)
             UserDefaults.standard.set(portText, forKey: "listenPort")
@@ -329,6 +337,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
         }
         self.tunnel = nil
         self.engine = nil
+        startedAt = nil
         diagnosticTransaction = nil
         stateChanged?()
     }

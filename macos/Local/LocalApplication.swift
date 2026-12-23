@@ -23,12 +23,28 @@ final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         dock.activationRequested = { [weak self] in self?.showWindow() }
+        installKeyboardCommands()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         model.stateChanged = { [weak self] in self?.updateMenu() }
         model.readV2Ray()
         model.loadCompany()
         updateMenu()
         showWindow()
+    }
+
+    private func installKeyboardCommands() {
+        let bar = NSMenu()
+        let app = NSMenu(title: "XDial")
+        app.addItem(withTitle: "关闭面板", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        app.addItem(withTitle: "退出 XDial", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        bar.addItem(withTitle: "XDial", action: nil, keyEquivalent: "").submenu = app
+        let edit = NSMenu(title: "编辑")
+        edit.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        bar.addItem(withTitle: "编辑", action: nil, keyEquivalent: "").submenu = edit
+        NSApp.mainMenu = bar
     }
 
     private func updateMenu() {
@@ -63,15 +79,22 @@ final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
 
     @objc private func showWindow() {
         if window == nil {
-            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 770, height: 740),
-                                 styleMask: [.titled, .closable, .resizable, .miniaturizable],
+            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1050, height: 708),
+                                 styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
                                  backing: .buffered, defer: false)
             panel.title = "XDial"
+            panel.titleVisibility = .hidden
+            panel.titlebarAppearsTransparent = true
+            panel.titlebarSeparatorStyle = .none
+            panel.isMovableByWindowBackground = true
+            panel.backgroundColor = XDialPalette.canvasNSColor
             panel.hidesOnDeactivate = false
             panel.isReleasedWhenClosed = false
             panel.delegate = self
-            panel.contentView = NSHostingView(rootView: LocalProxyView(model: model))
-            panel.contentMinSize = NSSize(width: 700, height: 600)
+            panel.contentView = NSHostingView(rootView: LocalProxyView(model: model) { [weak panel] pinned in
+                panel?.level = pinned ? .floating : .normal
+            })
+            panel.contentMinSize = NSSize(width: 860, height: 566)
             panel.center()
             window = panel
         }

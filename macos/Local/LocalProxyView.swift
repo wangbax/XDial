@@ -1,218 +1,205 @@
 import SwiftUI
 
+private enum DashboardTab: String, CaseIterable {
+    case routes = "分流规则", latency = "AI 测速", log = "连接日志"
+
+    var prompt: String {
+        switch self {
+        case .routes: "搜索服务、域名或出口"
+        case .latency: "搜索服务或测速目标"
+        case .log: "搜索连接域名或 IP"
+        }
+    }
+}
+
 struct LocalProxyView: View {
-    // Launch Services may still return the previous icon just after an update.
     private static let dial: NSImage = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
         .flatMap { NSImage(contentsOf: $0) } ?? NSApp.applicationIconImage
 
     @ObservedObject var model: LocalProxyModel
-    @State private var section = 0
+    let setPinned: (Bool) -> Void
+    @State private var section = DashboardTab.routes
     @State private var adding = false
+    @State private var pinned = false
+    @State private var query = ""
+    @FocusState private var searching: Bool
+    @Environment(\.colorScheme) private var systemScheme
+    @AppStorage("dashboardShowStats") private var stats = true
+    @AppStorage("dashboardShowControls") private var controls = true
+    @AppStorage("dashboardAppearance") private var appearance = "system"
+
+    private var scheme: ColorScheme? {
+        switch appearance {
+        case "light": .light
+        case "dark": .dark
+        default: nil
+        }
+    }
+
+    private var statusColor: Color {
+        if model.connecting { return XDialPalette.progress }
+        if !model.running { return XDialPalette.textSecondary }
+        if model.requiresVPN && !model.vpnReady { return XDialPalette.warning }
+        return model.systemProxyActive || model.useTUN ? XDialPalette.success : XDialPalette.proxyOnly
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                Image(nsImage: Self.dial).resizable().frame(width: 48, height: 48)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
-                        Text("XDial").font(.title2.bold())
-                        let status = model.running && model.requiresVPN && !model.vpnReady ? XDialPalette.warning : (model.running ? XDialPalette.proxyOnly : XDialPalette.textSecondary)
-                        HStack(spacing: 5) {
-                            Circle().fill(status).frame(width: 6, height: 6)
-                            Text(model.statusTitle)
-                        }
-                        .font(.caption.bold()).foregroundStyle(status)
-                        .padding(.horizontal, 9).padding(.vertical, 4)
-                        .background(status.opacity(0.11), in: Capsule())
-                    }
-                    Text(model.proxySummary)
-                        .foregroundStyle(XDialPalette.textSecondary).font(.callout)
-                }
-                Spacer()
-                Button(model.actionTitle) {
-                    model.running ? model.stop() : model.start()
-                }
-                .buttonStyle(LocalActionStyle(prominent: true))
-                .disabled(model.applyingProxy || (!model.running && !model.canStart))
+        VStack(spacing: 0) {
+            titleBar
+            navigation
+            if stats {
+                LocalOverview(model: model).padding(.bottom, 8)
             }
-
-            HStack(spacing: 12) {
-                Text("接管方式").fontWeight(.medium)
-                LocalSegments(title: "接管方式", selection: $model.useTUN,
-                              choices: [(false, model.linked ? "系统代理" : "本机代理"), (true, "TUN 模式")],
-                              prominent: true)
-                    .frame(width: 226)
-                    .disabled(model.locked)
-                Spacer()
-                if model.useTUN {
-                    Label("TCP · UDP · DNS", systemImage: "network")
-                        .font(.callout).foregroundStyle(XDialPalette.textSecondary)
-                } else {
-                    Toggle("系统代理联动", isOn: Binding(get: { model.linked }, set: model.setProxyLink))
-                        .toggleStyle(.switch).controlSize(.small)
-                        .disabled(model.applyingProxy || model.connecting || (!model.running && !model.linked))
-                        .help("启动后可联动已经指向本机地址的 HTTP、HTTPS 和 SOCKS 代理。关闭联动后可更改端口。")
-                }
-            }
-
-            HStack {
-                Text("本机地址").foregroundStyle(XDialPalette.textSecondary)
-                HStack(spacing: 0) {
-                    Text("127.0.0.1:")
-                    if model.locked || model.linked {
-                        Text(model.portText)
-                    } else {
-                        TextField("端口", text: $model.portText).frame(width: 62)
-                    }
-                }
-                .monospaced().fontWeight(.semibold).foregroundStyle(XDialPalette.accent)
-                .textSelection(.enabled)
-                Spacer()
-                Button("复制 SOCKS5h") { model.copyAddress("socks5h") }
-                Button("复制 HTTP") { model.copyAddress("http") }
-            }
-            .buttonStyle(LocalActionStyle())
-            .padding(12).localSurface()
-
             if let message = model.message {
-                Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(XDialPalette.warning)
+                HStack {
+                    Label(message, systemImage: "exclamationmark.triangle.fill")
+                        .font(.callout).foregroundStyle(XDialPalette.warning)
+                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    LocalIconButton(symbol: "xmark", label: "关闭提示") { model.message = nil }
+                }.padding(.horizontal, 12).padding(.vertical, 4).localSurface().padding(.bottom, 8)
             }
-
-            LocalSegments(title: "查看", selection: $section,
-                          choices: [(0, "网络设置"), (1, "AI 测速"), (2, "连接日志")], prominent: true)
-                .frame(width: 310)
-
-            Group {
-                switch section {
-                case 1: ServiceComparison(state: model).buttonStyle(LocalActionStyle())
-                case 2: ConnectionHistory(state: model)
-                default: ScrollView { routing.padding(.bottom, 4) }
+            HStack(alignment: .top, spacing: 0) {
+                content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                if controls {
+                    Rectangle().fill(XDialPalette.divider).frame(width: 1)
+                    LocalInspector(model: model, adding: $adding).frame(width: 282)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            Rectangle().fill(XDialPalette.divider).frame(height: 1)
-            Text(model.useTUN ? "已配置的系统代理联动在 TUN 模式下暂停。本机端口仍可用，已有更具体的网络路由优先。" : "HTTP 和 HTTPS 均可用 HTTP 代理地址。使用 SOCKS5 时请启用代理端 DNS，确保能按域名分流。")
-                .font(.caption).foregroundStyle(XDialPalette.textSecondary)
+            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .localSurface()
+            footer
         }
-        .padding(20)
-        .frame(minWidth: 700, minHeight: 600)
+        .padding(.horizontal, 9)
+        .frame(minWidth: 860, minHeight: 566)
         .background(XDialPalette.canvas)
         .foregroundStyle(XDialPalette.textPrimary)
         .tint(XDialPalette.accent)
+        .ignoresSafeArea(.container, edges: .top)
+        .preferredColorScheme(scheme)
         .sheet(isPresented: $adding) { ManualNode(model: model) }
         .sheet(isPresented: $model.showVPNLogin) { VPNLogin(model: model) }
         .onChange(of: model.useTUN) { _, _ in model.message = nil }
-        .onChange(of: model.mode) { _, _ in model.message = nil }
+        .onChange(of: model.includeAI) { _, _ in if section == .routes { query = "" } }
+        .onChange(of: model.mode) { _, _ in model.message = nil; query = "" }
+        .onChange(of: section) { _, _ in query = ""; searching = false }
     }
 
-    private var routing: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                LocalSegments(title: "接入方式", selection: $model.mode,
-                              choices: model.scenarios.isEmpty ? [(.ai, "AI 分流"), (.myIP, "MyIP 代理")] :
-                                [(.ai, "AI 分流"), (.myIP, "MyIP 代理"), (.company, "公司网络")])
-                    .frame(width: model.scenarios.isEmpty ? 240 : 352)
-                    .disabled(model.locked)
+    private var titleBar: some View {
+        ZStack {
+            HStack(spacing: 7) {
+                Image(nsImage: Self.dial).resizable().frame(width: 23, height: 23)
+                Text("XDial").font(.system(size: 14, weight: .bold))
                 Spacer()
-                if model.locked { Text("停止后可切换接入方式").font(.caption).foregroundStyle(XDialPalette.textSecondary) }
-            }
-            if model.mode == .company {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Picker("公司场景", selection: $model.scenarioID) {
-                            ForEach(model.scenarios) { choice in
-                                Text(choice.name + (choice.vpn ? " · VPN" : " · 无需 VPN")).tag(choice.id)
-                            }
-                        }
-                        .frame(maxWidth: 390)
-                        Spacer()
-                        Toggle("同时启用 AI 分流", isOn: $model.includeAI)
-                            .toggleStyle(.switch).controlSize(.small)
-                    }
-                    if let choice = model.currentScenario {
-                        let label = choice.vpn ? "通过公司 VPN 访问内网" : "此场景不连接 VPN"
-                        Text("\(label) · \(choice.rules) 组场景规则" + (model.includeAI ? " · 其余请求遵循公司场景" : ""))
-                            .font(.caption).foregroundStyle(XDialPalette.textSecondary)
-                    }
+                LocalIconButton(symbol: systemScheme == .dark ? "sun.max" : "moon",
+                                label: "切换外观") {
+                    appearance = systemScheme == .dark ? "light" : "dark"
+                }.contextMenu {
+                    Button("跟随系统") { appearance = "system" }
+                    Button("浅色") { appearance = "light" }
+                    Button("深色") { appearance = "dark" }
                 }
-                .padding(12).localSurface().disabled(model.locked)
+                LocalIconButton(symbol: pinned ? "pin.fill" : "pin",
+                                label: pinned ? "取消置顶" : "窗口置顶", active: pinned) {
+                    pinned.toggle()
+                    setPinned(pinned)
+                }
+            }.padding(.leading, 69)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(XDialPalette.textSecondary)
+                TextField(searchPrompt, text: $query)
+                    .focused($searching).textFieldStyle(.plain)
+                    .onExitCommand { query = ""; searching = false }
+                Button {
+                    if !query.isEmpty { query = "" }
+                    searching = true
+                } label: {
+                    if query.isEmpty {
+                        Text("⌘F").font(.caption).padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(XDialPalette.canvas, in: RoundedRectangle(cornerRadius: 4))
+                    } else { Image(systemName: "xmark.circle.fill") }
+                }
+                .buttonStyle(.plain).foregroundStyle(XDialPalette.textSecondary)
+                .accessibilityLabel(query.isEmpty ? "搜索" : "清空搜索")
             }
-            if model.needsUpstream { proxySettings }
-            Text(model.locked
-                 ? "关闭面板后，代理仍在菜单栏运行。"
-                 : "仅保存端口、分流和联动选择。下次打开时重新读取 v2rayN 配置，无需运行 v2rayN。")
-                .font(.caption).foregroundStyle(XDialPalette.textSecondary)
-        }
+            .font(.system(size: 12)).padding(.horizontal, 9).frame(width: 322, height: 27)
+            .background(XDialPalette.surface, in: RoundedRectangle(cornerRadius: 6))
+            .overlay {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(searching ? XDialPalette.accent : XDialPalette.divider)
+            }
+            .background {
+                Button("搜索") { searching = true }.keyboardShortcut("f").hidden()
+            }
+        }.frame(height: 39)
     }
 
-    @ViewBuilder
-    private var proxySettings: some View {
-        HStack {
-            Text("MyIP 线路").font(.headline)
-            if let line = model.upstream {
-                Text(model.source).font(.caption).foregroundStyle(XDialPalette.textSecondary)
-                Text("\(line.socksServer) · \(String(line.socksPort))").font(.callout.monospaced())
-                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+    private var searchPrompt: String {
+        if section == .routes {
+            if model.mode == .myIP { return "搜索线路、服务器或端口" }
+            if model.mode == .company && !model.includeAI { return "搜索公司场景" }
+        }
+        return section.prompt
+    }
+
+    private var navigation: some View {
+        HStack(spacing: 5) {
+            ForEach(DashboardTab.allCases, id: \.self) { tab in
+                let active = section == tab
+                Button { section = tab } label: {
+                    Text(tab.rawValue).font(.system(size: 13, weight: active ? .semibold : .medium))
+                        .foregroundStyle(active ? XDialPalette.textPrimary : XDialPalette.textSecondary)
+                        .padding(.horizontal, 12).frame(height: 34)
+                        .overlay(alignment: .bottom) {
+                            if active {
+                                Capsule().fill(XDialPalette.selection).frame(height: 3).padding(.horizontal, 11)
+                            }
+                        }.contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
             }
             Spacer()
-            Menu("选择线路") {
-                if model.nodes.count > 1 {
-                    ForEach(model.nodes) { node in
-                        Button {
-                            if !model.select(node) { model.message = "线路不可用。" }
-                        } label: {
-                            if model.selectedID == node.id {
-                                Label(node.name, systemImage: "checkmark")
-                            } else {
-                                Text(node.name)
-                            }
-                        }
-                    }
-                    Divider()
-                }
-                Button("重新读取 v2rayN") { model.readV2Ray() }
-                Button("从文件导入…") { model.chooseFile() }
-                Button("手动添加 SOCKS5…") { adding = true }
-            }
-            .menuStyle(.borderlessButton)
-            .tint(model.locked ? XDialPalette.disabled : XDialPalette.accent)
-            .fixedSize().disabled(model.locked)
-        }
+            HStack(spacing: 6) {
+                Circle().fill(statusColor).frame(width: 7, height: 7)
+                Text(model.statusTitle).font(.system(size: 12, weight: .medium))
+            }.foregroundStyle(statusColor).help(model.proxySummary)
+            if !controls { LocalPowerButton(model: model, compact: true) }
+            Rectangle().fill(XDialPalette.divider).frame(width: 1, height: 16).padding(.horizontal, 6)
+            LocalIconButton(symbol: "chart.xyaxis.line", label: stats ? "隐藏流量概览" : "显示流量概览",
+                            active: stats) { stats.toggle() }
+            LocalIconButton(symbol: "sidebar.right", label: controls ? "隐藏网络控制" : "显示网络控制",
+                            active: controls) { controls.toggle() }
+        }.padding(.bottom, 5)
+    }
 
-        if model.mode == .myIP && model.upstream != nil {
-            Label("发往本机端口的所有请求都走 MyIP。", systemImage: "network")
-                .frame(maxWidth: .infinity, alignment: .leading).padding(16).localSurface()
-        } else if let scene = model.scene {
-            VStack(spacing: 0) {
-                ForEach(scene.bindings.indices, id: \.self) { index in
-                    if let rule = model.profile.ruleSets.first(where: { $0.id == scene.bindings[index].ruleSetID }) {
-                        routeRow(rule.name, rule.domains.joined(separator: "  ·  "), index)
-                        if index != scene.bindings.indices.last || model.mode == .ai {
-                            Rectangle().fill(XDialPalette.divider.opacity(0.65)).frame(height: 1)
-                        }
-                    }
-                }
-                if model.mode == .ai { routeRow("其他请求", "未命中上述规则的域名和 IP 地址", nil) }
+    @ViewBuilder private var content: some View {
+        switch section {
+        case .routes:
+            LocalRoutes(model: model, query: query)
+        case .latency:
+            ScrollView {
+                ServiceComparison(state: model, dashboardQuery: query)
+                    .id(model.selectedID)
+                    .buttonStyle(LocalActionStyle()).padding(15)
             }
-            .padding(.horizontal, 14)
-            .localSurface()
-        } else {
-            ContentUnavailableView("请选择上游线路", systemImage: "network",
-                                   description: Text("支持 v2rayN 的 Xray 配置和 SOCKS5 分享链接文件。"))
+        case .log:
+            ConnectionHistory(state: model, dashboardQuery: query).padding(12)
         }
     }
 
-    private func routeRow(_ title: String, _ domains: String, _ index: Int?) -> some View {
-        HStack(spacing: 12) {
-            Text(title).fontWeight(.medium).frame(width: 78, alignment: .leading)
-            Text(domains).foregroundStyle(XDialPalette.textSecondary).lineLimit(1).truncationMode(.tail).help(domains)
-            Spacer(minLength: 0)
-            LocalSegments(title: title, selection: model.route(index),
-                          choices: [("direct", "直连"), ("local", "MyIP")])
-                .frame(width: 174)
-                .disabled(model.locked)
+    private var footer: some View {
+        HStack(spacing: 10) {
+            Text("v" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""))
+            Text(model.useTUN ? "TUN 模式" : model.systemProxyActive || model.linked ? "系统代理" : "本机代理")
+            Text(model.address).monospacedDigit().textSelection(.enabled)
+            Spacer()
+            if model.running && stats {
+                Label("每秒刷新", systemImage: "arrow.triangle.2.circlepath")
+            }
+            Text("⌘F 搜索")
+            Text("⌘W 关闭面板")
         }
-        .frame(height: 48)
+        .font(.system(size: 11)).foregroundStyle(XDialPalette.textSecondary)
+        .padding(.horizontal, 6).frame(height: 28)
     }
 }
 

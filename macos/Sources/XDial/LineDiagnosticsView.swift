@@ -76,6 +76,7 @@ private var diagnosticDetail: some ShapeStyle {
 
 struct ServiceComparison<Source: LineDiagnosticsSource>: View {
     @ObservedObject var state: Source
+    var dashboardQuery: String? = nil
     @State private var selection = ""
     @State private var job: Task<Void, Never>?
     @State private var results: [String: String] = [:]
@@ -86,6 +87,11 @@ struct ServiceComparison<Source: LineDiagnosticsSource>: View {
         ("Gemini", "generativelanguage.googleapis.com"),
         ("Claude", "api.anthropic.com")
     ]
+
+    private var visibleTargets: [(String, String)] {
+        guard let query = dashboardQuery, !query.isEmpty else { return targets }
+        return targets.filter { $0.0.localizedCaseInsensitiveContains(query) || $0.1.localizedCaseInsensitiveContains(query) }
+    }
 
     private var choices: [Line] {
         state.diagnosticLines.filter {
@@ -102,14 +108,15 @@ struct ServiceComparison<Source: LineDiagnosticsSource>: View {
                     Text(state.tr("仅直连", "Direct only")).tag("")
                     ForEach(choices) { line in Text(line.name).tag(line.id) }
                 }
-                .frame(maxWidth: 360).disabled(job != nil)
+                .frame(maxWidth: 360, alignment: .leading).disabled(job != nil)
                 Spacer()
                 if job != nil { ProgressView().controlSize(.small) }
                 Button(job == nil ? state.tr("开始测速", "Start") : state.tr("停止", "Stop")) {
                     if job != nil { stop() } else { start() }
-                }
+                }.disabled(job == nil && visibleTargets.isEmpty)
             }
-            Grid(alignment: .leading, horizontalSpacing: 22, verticalSpacing: 12) {
+            Grid(alignment: .leading, horizontalSpacing: dashboardQuery == nil ? 22 : 14,
+                 verticalSpacing: dashboardQuery == nil ? 12 : 17) {
                 GridRow {
                     Text(state.tr("服务", "Service"))
                     Text(state.tr("HTTPS 目标", "HTTPS host"))
@@ -117,10 +124,12 @@ struct ServiceComparison<Source: LineDiagnosticsSource>: View {
                     Text(selected?.name ?? "—").lineLimit(1).truncationMode(.middle)
                 }.font(.caption).foregroundStyle(diagnosticDetail)
                 Divider()
-                ForEach(targets, id: \.1) { label, host in
+                ForEach(visibleTargets, id: \.1) { label, host in
                     GridRow {
                         Text(label).fontWeight(.medium)
                         Text(host).font(.caption).foregroundStyle(diagnosticDetail)
+                            .lineLimit(1).truncationMode(.middle).help(host)
+                            .frame(maxWidth: dashboardQuery == nil ? nil : .infinity, alignment: .leading)
                         reading(host, direct.id)
                         reading(host, selection)
                     }
@@ -129,10 +138,13 @@ struct ServiceComparison<Source: LineDiagnosticsSource>: View {
             .padding(14)
             #if XDIAL_LOCAL
             .frame(maxWidth: .infinity, alignment: .leading)
-            .localSurface()
+            .background(XDialPalette.elevated, in: RoundedRectangle(cornerRadius: 7))
             #else
             .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 9))
             #endif
+            if visibleTargets.isEmpty {
+                Text(state.tr("未找到匹配的测速目标", "No matching targets")).foregroundStyle(diagnosticDetail)
+            }
             Text(state.tr(
                 "逐项发送不带账号信息的 HTTPS HEAD 请求，每次最多 5 秒。耗时包括建立连接和等待响应头。收到错误状态码也会计时，不能代表模型可用或生成速度。",
                 "Each HTTPS HEAD request has a 5 s timeout and sends no service credentials. Times include connection and response headers, even for HTTP errors. They do not measure model access or generation speed."
@@ -159,7 +171,7 @@ struct ServiceComparison<Source: LineDiagnosticsSource>: View {
         results.removeAll()
         let lines = [direct] + (selected.map { [$0] } ?? [])
         job = Task { @MainActor in
-            for (_, host) in targets {
+            for (_, host) in visibleTargets {
                 for line in lines {
                     guard !Task.isCancelled else { return }
                     let key = host + "/" + line.id
@@ -176,6 +188,7 @@ struct ServiceComparison<Source: LineDiagnosticsSource>: View {
 
 struct ConnectionHistory<Source: LineDiagnosticsSource>: View {
     @ObservedObject var state: Source
+    var dashboardQuery: String? = nil
     @State private var rows: [ProviderConnectionEntry] = []
     @State private var filter = ""
     @State private var failed = false
@@ -184,16 +197,27 @@ struct ConnectionHistory<Source: LineDiagnosticsSource>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SettingsSearchField(state.tr("筛选域名或 IP", "Filter host or IP"), text: $filter)
+            if dashboardQuery == nil {
+                SettingsSearchField(state.tr("筛选域名或 IP", "Filter host or IP"), text: $filter)
+            }
+            let query = dashboardQuery ?? filter
+            let matches = rows.filter { query.isEmpty || $0.host.localizedCaseInsensitiveContains(query) }
             if transaction == nil || failed {
                 ContentUnavailableView(
-                    failed ? state.tr("无法读取当前连接", "Connections unavailable") : state.tr("请先连接场景", "Connect a scenario first"),
+                    failed ? state.tr("无法读取当前连接", "Connections unavailable") :
+                        (dashboardQuery == nil ? state.tr("请先连接场景", "Connect a scenario first")
+                            : state.tr("请先启动代理", "Start the proxy first")),
                     systemImage: "network.slash"
                 )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if rows.isEmpty {
                 ContentUnavailableView(state.tr("等待新连接", "Waiting for new connections"), systemImage: "network")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if matches.isEmpty {
+                ContentUnavailableView(state.tr("没有匹配的连接", "No matching connections"), systemImage: "magnifyingglass")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Table(rows.filter { filter.isEmpty || $0.host.localizedCaseInsensitiveContains(filter) }) {
+                Table(matches) {
                     TableColumn(state.tr("时间", "Time")) { row in
                         Text(Date(timeIntervalSince1970: Double(row.at) / 1000), style: .time)
                             .monospacedDigit()

@@ -2,7 +2,7 @@ import SwiftUI
 
 extension View {
     func localSurface() -> some View {
-        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         return background(XDialPalette.surface, in: shape)
             .overlay { shape.strokeBorder(XDialPalette.divider.opacity(0.7)) }
     }
@@ -41,11 +41,11 @@ private struct SegmentStyle: ButtonStyle {
             }
             configuration.label
         }
-        .font(.body.weight(selected ? .semibold : .regular))
+        .font(.system(size: 12).weight(selected ? .semibold : .regular))
         .foregroundStyle(selected ? ink : (enabled ? XDialPalette.textSecondary : XDialPalette.disabled))
         .frame(maxWidth: .infinity, minHeight: prominent ? 28 : 24)
         .background(selected ? fill : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         .contentShape(Rectangle())
         .opacity(configuration.isPressed ? 0.72 : 1)
     }
@@ -70,11 +70,39 @@ struct LocalSegments<Value: Hashable>: View {
             }
         }
         .padding(3)
-        .background(prominent ? XDialPalette.surface : XDialPalette.canvas,
-                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(XDialPalette.canvas,
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(XDialPalette.divider.opacity(enabled ? 0.9 : 0.45))
         }
+    }
+}
+
+struct LocalIconButton: View {
+    let symbol: String
+    let label: String
+    var active = false
+    var action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 13, weight: .medium))
+                .frame(width: 28, height: 26)
+                .foregroundStyle(active ? XDialPalette.selection : XDialPalette.textSecondary)
+                .background(active ? XDialPalette.selection.opacity(0.11) :
+                            hover ? XDialPalette.divider.opacity(0.6) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(label).accessibilityLabel(label)
+        .onHover { hover = $0 }
+    }
+}
+
+struct LocalDivider: View {
+    var body: some View {
+        Rectangle().fill(XDialPalette.divider.opacity(0.85)).frame(height: 1)
     }
 }
