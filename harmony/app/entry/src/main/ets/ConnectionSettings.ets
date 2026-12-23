@@ -2,6 +2,8 @@ import { fileIo } from '@kit.CoreFileKit';
 import { writeSetting } from './DisplaySettings';
 
 export enum Option {
+  NotifyDrop = 'notify-drop',
+  NotifyScene = 'notify-scene',
   OnOpen = 'on-open',
   OnDrop = 'on-drop',
   OnNetwork = 'on-network',

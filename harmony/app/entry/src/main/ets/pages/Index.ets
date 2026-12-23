@@ -163,12 +163,12 @@ struct Index {
       !this.busy && (!account.id || !!account.user) && !this.error && this.net.index > 0);
   }
 
-  private dial(): void {
+  private dial(redialTarget: number = 0): void {
     this.autoStart = false;
     if (!this.canDial()) return;
     this.notice = '';
     if (this.session.canStop) this.host?.stop();
-    else this.host?.start();
+    else this.host?.start(false, redialTarget);
   }
 
   private reconnect(index: number, ticket: string): void {
@@ -191,7 +191,7 @@ struct Index {
       if (revision === this.revision) this.saved = stored;
       if (!current() || stored.selected !== target) return;
       this.busy = false;
-      if (this.canDial()) this.dial();
+      if (this.canDial()) this.dial(index);
     } catch {
       this.notice = '场景保存失败，请重试';
     } finally {
