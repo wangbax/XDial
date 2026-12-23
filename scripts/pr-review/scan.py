@@ -119,7 +119,8 @@ MARKER_RE = re.compile(
     r"head=(?P<head>[0-9a-f]{40})\s+"
     r"base=(?P<base>\S+)\s+"
     r"kind=(?P<kind>bug|aligned|product)\s+"
-    r"verdict=(?P<verdict>pass|changes_requested|needs_maintainer|needs_dash)\s*"
+    r"verdict=(?P<verdict>pass|changes_requested|needs_maintainer|needs_dash)"
+    r"(?:\s+decision=(?P<decision>delegated))?\s*"
     r"-->$"
 )
 
@@ -400,6 +401,7 @@ class ReviewMarker:
     verdict: str
     review_state: str
     submitted_at: str
+    delegated: bool = False
 
 
 def find_gh_binary() -> str:
@@ -574,6 +576,7 @@ def parse_review_marker(
                 verdict=verdict,
                 review_state=state,
                 submitted_at=submitted_at,
+                delegated=bool(match.group("decision")) and match.group("kind") == "product" and verdict == "pass",
             )
             best_ts = submitted_at
     return best
@@ -584,6 +587,11 @@ def configured_reviewer(config: dict[str, Any], cli_reviewer: str | None) -> str
     if not reviewer:
         raise CommandError("configure the automation login via reviewer or --reviewer")
     return reviewer
+
+
+def delegation_active(config: dict[str, Any], reviewer: str, maintainers: set[str]) -> bool:
+    """A current repository admin may let automation decide product PRs under their own login."""
+    return config.get("delegated_decisions") is True and reviewer.lower() in maintainers
 
 
 def fetch_maintainers(repo: str) -> set[str]:
@@ -674,6 +682,7 @@ class MaintainerDecision:
 
 def maintainer_decision(
     pr: dict[str, Any], *, maintainers: set[str], reviewer: str, require_manual: bool = False,
+    delegated: bool = False,
 ) -> MaintainerDecision:
     """One admin can approve, but another admin's active objection takes precedence."""
     author = ((pr.get("author") or {}).get("login") or "").lower()
@@ -698,10 +707,10 @@ def maintainer_decision(
         if ((review.get("commit") or {}).get("oid") or "").lower() != head_sha:
             continue
         # A shared login's automated pass must never override a personal objection.
-        auto_pass = state in ("APPROVED", "DISMISSED") and parse_review_marker(
-            [review], head_sha=head_sha, base_ref=base_ref, reviewer=reviewer,
-        ) is not None
-        if auto_pass and (require_manual or escalation):
+        own = parse_review_marker([review], head_sha=head_sha, base_ref=base_ref, reviewer=reviewer)
+        auto_pass = state in ("APPROVED", "DISMISSED") and own is not None
+        # Only a delegated product decision may stand in for the admin's own approval.
+        if auto_pass and (require_manual or escalation) and not (delegated and own.delegated):
             continue
         submitted_at = str(review.get("submittedAt") or "")
         timestamp = parse_iso8601(submitted_at)
@@ -1437,6 +1446,7 @@ def evaluate_pr(
     base_behind_by: int | None = None,
     reviewer: str,
     maintainers: set[str],
+    delegated: bool = False,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Evaluate a single open PR into a deterministic state, action, SLA, and fingerprint."""
@@ -1484,7 +1494,7 @@ def evaluate_pr(
         or (marker and marker.kind == "aligned" and not colleague)
     )
     decision = maintainer_decision(
-        pr, maintainers=maintainers, reviewer=reviewer, require_manual=requires_decision,
+        pr, maintainers=maintainers, reviewer=reviewer, require_manual=requires_decision, delegated=delegated,
     )
     # Merge-only consent never grants fork CI approval or an admin merge exception.
     self_approval = author_decision_at(pr, maintainers, reviewer, now)
@@ -1500,6 +1510,13 @@ def evaluate_pr(
     head_age_sec = (now - head_pushed_at).total_seconds() if head_pushed_at else BOT_REVIEW_WAIT_SECONDS
     # Both bots must finish on this head, but an offline bot never blocks forever.
     bots_settled = (bots["greptile_done"] and bots["codex_done"]) or head_age_sec >= BOT_REVIEW_WAIT_SECONDS
+    # One predicate for "a review session could approve this head right now": the gates
+    # post-review enforces (complete data, mergeable, no open threads, CI green) plus settled bots.
+    # The one-time delegated wake fires on this and nothing else, so it is never spent early.
+    approvable_now = (
+        not truncated_fields and mergeable.upper() == "MERGEABLE" and unresolved_threads == 0
+        and checks["all_required_green"] and bots_settled
+    )
 
     fork_ci_safe: bool | None = None
     fork_ci_block_reasons: list[str] = []
@@ -1540,6 +1557,7 @@ def evaluate_pr(
 
     action: str
     needs_agent: bool
+    wake_once = False
     needs_external_action = False
     reason: str
     anchor_time: datetime | None = head_pushed_at
@@ -1584,6 +1602,8 @@ def evaluate_pr(
         reason = "maintainer requested changes on current head; waiting for author update"
         anchor_time = parse_iso8601(decision.changes_requested_at) or anchor_time
     elif blocking_action_required:
+        # A hand-off made before delegation was enabled gets one fresh look.
+        wake_for_delegation = delegated and colleague and base_ref == "main"
         if fork_ci_safe:
             action = "needs_ci_approval"
             needs_agent = True
@@ -1591,7 +1611,8 @@ def evaluate_pr(
         else:
             action = "needs_maintainer_ci_approval"
             already_escalated = needs_maintainer_label_present or (marker is not None and marker.verdict == "needs_maintainer")
-            needs_agent = not already_escalated
+            needs_agent = not already_escalated or wake_for_delegation
+            wake_once = already_escalated and wake_for_delegation
             reason = "fork CI requires maintainer approval: " + "; ".join(fork_ci_block_reasons)
     elif mergeable.upper() == "CONFLICTING":
         # Authors resolve conflicts on their own; only the author SLA speaks up.
@@ -1647,7 +1668,10 @@ def evaluate_pr(
     elif marker.verdict == "needs_maintainer":
         if not maintainer_approved:
             action = "needs_maintainer"
-            needs_agent = False  # First transition notifies when marker is posted; SLA re-triggers at 48h.
+            # First transition notifies when marker is posted; SLA re-triggers at 48h.
+            # Under delegation the earlier hand-off is looked at once, whatever reminders were sent.
+            wake_once = delegated and colleague and base_ref == "main" and approvable_now
+            needs_agent = wake_once
             reason = "product/boundary change waiting for maintainer confirmation"
             anchor_time = parse_iso8601(marker.submitted_at) or anchor_time
         elif checks["failed_checks"]:
@@ -1716,7 +1740,7 @@ def evaluate_pr(
         reason = f"unhandled marker verdict: {marker.verdict}"
 
     base_needs_agent = needs_agent
-    retryable = base_needs_agent and action != "blocked_merge_gate"
+    retryable = base_needs_agent and action != "blocked_merge_gate" and not wake_once
 
     sla_alerts = evaluate_sla(
         action=action,
@@ -1758,6 +1782,8 @@ def evaluate_pr(
         "action_required_run_ids": sorted(int(r["id"]) for r in blocking_action_required if "id" in r),
         "sla_kinds": sla_kinds,
     }
+    if wake_once:
+        fingerprint_payload["delegated_wake"] = True
     fingerprint = hashlib.sha256(
         json.dumps(fingerprint_payload, sort_keys=True).encode("utf-8")
     ).hexdigest()[:16]
@@ -1794,10 +1820,12 @@ def evaluate_pr(
                 "verdict": marker.verdict,
                 "review_state": marker.review_state,
                 "submitted_at": marker.submitted_at,
+                "delegated": marker.delegated,
             }
             if marker
             else None
         ),
+        "delegated_decisions": delegated,
         "maintainer_approved_on_head": maintainer_approved,
         "author_decision_at": self_approval,
         "maintainer_approved_at": maintainer_approved_at,
@@ -2160,6 +2188,7 @@ def cmd_scan(args: argparse.Namespace) -> int:
                 base_behind_by=base_behind_by,
                 reviewer=reviewer,
                 maintainers=maintainers,
+                delegated=delegation_active(config, reviewer, maintainers),
             )
         )
 
@@ -2256,6 +2285,7 @@ def build_review_body_with_marker(
     base_ref: str,
     kind: str,
     verdict: str,
+    delegated: bool = False,
 ) -> str:
     """Normalize review body and append a verified single-line xdial-review marker."""
     cleaned = raw_body.replace("\r\n", "\n").replace("\r", "\n").strip()
@@ -2281,7 +2311,8 @@ def build_review_body_with_marker(
         raise ValueError("review body must include human-readable review text before the marker")
     if verdict == "needs_dash":
         raise ValueError("legacy verdict is read-only")
-    marker_line = f"<!-- xdial-review head={head_sha.lower()} base={base_ref} kind={kind} verdict={verdict} -->"
+    suffix = " decision=delegated" if delegated else ""
+    marker_line = f"<!-- xdial-review head={head_sha.lower()} base={base_ref} kind={kind} verdict={verdict}{suffix} -->"
     if not MARKER_RE.match(marker_line):
         raise ValueError(f"assembled marker failed validation: {marker_line}")
     return "\n".join(lines) + "\n\n" + marker_line
@@ -2417,6 +2448,33 @@ def check_workflow_change(repo: str, *, base_sha: str, head_sha: str, paths: lis
         raise CommandError("CI workflow changes more than plain run steps and job timeouts")
 
 
+def normalize_path(path: str) -> str:
+    path = path.strip().replace("\\", "/").lower()
+    while path.startswith("./"):
+        path = path[2:]
+    return path.lstrip("/")
+
+
+def reserved_for_admin(path: str) -> bool:
+    """Paths no delegation covers: the review rules themselves, credentials and release gates."""
+    if path == REVIEWABLE_WORKFLOW:
+        return False
+    path = normalize_path(path)
+    return (
+        not path
+        or path.startswith((".github/", ".cindy/", "docs/agent/pr-review", "scripts/pr-review/",
+                            "scripts/tests/test_pr_review", "scripts/publish-release", "scripts/release-",
+                            "scripts/verify-release", "scripts/check-public-content",
+                            "scripts/verify-macos-identity",
+                            # Checks release.yml, publish-release.py and release-contract.sh gate a release on.
+                            "scripts/check-beta-shared-formats", "scripts/verify-macos-component-names",
+                            "scripts/verify-macos-deployment-target", "scripts/windows_preview.py"))
+        or path.rsplit("/", 1)[-1] in {"agents.md", "claude.md", "product-principles.md", "security.md",
+                                       "exportoptions.plist"}
+        or path.endswith((".entitlements", ".mobileprovision"))
+    )
+
+
 def requires_manual_review(path: str) -> bool:
     # A path can veto automatic approval, never establish that the diff is safe.
     # Only governance, workflow, signing/privilege and release surfaces veto here.
@@ -2425,34 +2483,44 @@ def requires_manual_review(path: str) -> bool:
     # checked by check_workflow_change instead, by exact path only.
     if path == REVIEWABLE_WORKFLOW:
         return False
-    path = path.strip().replace("\\", "/").lower()
-    while path.startswith("./"):
-        path = path[2:]
-    path = path.lstrip("/")
-    name = path.rsplit("/", 1)[-1]
+    normalized = normalize_path(path)
     return (
-        not path
-        or path.startswith((".github/", "docs/agent/", ".cindy/", "scripts/pr-review/", "packaging/",
-                            "scripts/publish-release", "scripts/release-", "scripts/verify-release",
-                            "scripts/check-public-content", "scripts/verify-macos-identity",
-                            # Checks release.yml, publish-release.py and release-contract.sh gate a release on.
-                            "scripts/check-beta-shared-formats", "scripts/verify-macos-component-names",
-                            "scripts/verify-macos-deployment-target", "scripts/windows_preview.py"))
-        or name in {"agents.md", "claude.md", "architecture.md", "product-principles.md", "security.md",
-                    "androidmanifest.xml", "project.yml", "store.yml", "exportoptions.plist"}
-        or name.endswith((".entitlements", ".manifest", ".xcconfig", ".pbxproj", ".mobileprovision"))
+        reserved_for_admin(path)
+        or normalized.startswith(("docs/agent/", "packaging/"))
+        or normalized.rsplit("/", 1)[-1] in {"architecture.md", "androidmanifest.xml", "project.yml", "store.yml"}
+        or normalized.endswith((".manifest", ".xcconfig", ".pbxproj"))
     )
 
 
-def check_auto_review_scope(repo: str, pr: dict[str, Any]) -> None:
+# Project and build files carry the signing identity, package identity and permissions of every
+# platform, often on lines that name none of them. Rather than guess from the content, delegation
+# leaves the whole class to the administrator; the plain manual-review rules already list the
+# common names.
+PROJECT_CONFIG_NAMES = {
+    "project.yml", "store.yml", "info.plist", "build.gradle", "build.gradle.kts", "settings.gradle",
+    "gradle.properties", "androidmanifest.xml",
+}
+PROJECT_CONFIG_SUFFIXES = (".plist", ".xcconfig", ".pbxproj", ".gradle", ".gradle.kts", ".json5", ".nsi", ".nsh")
+
+
+def project_config_file(path: str) -> bool:
+    normalized = normalize_path(path)
+    return normalized.rsplit("/", 1)[-1] in PROJECT_CONFIG_NAMES or normalized.endswith(PROJECT_CONFIG_SUFFIXES)
+
+
+def check_auto_review_scope(repo: str, pr: dict[str, Any], *, delegated: bool = False) -> None:
     count = pr.get("changedFiles")
     if pr.get("baseRefName") != "main" or not isinstance(count, int) or count < 1:
         raise CommandError("automatic approval requires main and a complete changed file list")
-    paths, truncated = fetch_commit_changed_files(
+    entries, truncated = fetch_commit_changed_entries(
         repo, base_sha=pr.get("baseRefOid") or "", head_sha=pr["headRefOid"], expected_count=count,
     )
-    if truncated or not paths or any(requires_manual_review(path) for path in paths):
+    paths = extract_changed_paths(entries)
+    vetoed = reserved_for_admin if delegated else requires_manual_review
+    if truncated or not paths or any(vetoed(path) for path in paths):
         raise CommandError("sensitive or incomplete changes require maintainer review")
+    if delegated and any(project_config_file(path) for path in paths):
+        raise CommandError("project and build configuration changes require maintainer review")
     if REVIEWABLE_WORKFLOW in paths:
         check_workflow_change(repo, base_sha=pr.get("baseRefOid") or "", head_sha=pr["headRefOid"], paths=paths)
 
@@ -2479,9 +2547,12 @@ def cmd_post_review(args: argparse.Namespace) -> int:
         raise CommandError(f"event=REQUEST_CHANGES requires verdict=changes_requested, got {verdict}")
     if event == "COMMENT" and verdict == "pass":
         raise CommandError("event=COMMENT cannot use verdict=pass; use event=APPROVE instead")
-    if kind == "product" and (verdict == "pass" or event == "APPROVE") and not args.maintainer_confirmed:
+    delegated = bool(args.delegated_decision)
+    if delegated and (kind != "product" or event != "APPROVE" or args.maintainer_confirmed):
+        raise CommandError("--delegated-decision only applies to approving a product PR on its own")
+    if kind == "product" and (verdict == "pass" or event == "APPROVE") and not (args.maintainer_confirmed or delegated):
         raise CommandError(
-            "refusing to approve/pass a product PR without explicit --maintainer-confirmed flag"
+            "refusing to approve/pass a product PR without --maintainer-confirmed or --delegated-decision"
         )
 
     if args.body_file:
@@ -2524,23 +2595,31 @@ def cmd_post_review(args: argparse.Namespace) -> int:
             raise CommandError("incomplete maintainer data or active CHANGES_REQUESTED on current head")
         if kind == "aligned" and not verified_colleague(pr):
             raise CommandError("aligned approval requires a verified organization member")
-        if (kind == "product" or escalation) and not decision.approved:
+        if delegated:
+            if not delegation_active(config, reviewer, maintainers):
+                raise CommandError("delegated decisions are not enabled by a current repository admin")
+            if not verified_colleague(pr):
+                raise CommandError("delegated approval requires a verified organization member")
+        elif (kind == "product" or escalation) and not decision.approved:
             raise CommandError("missing explicit repository admin approval on current head")
 
-        if kind in ("bug", "aligned") and not escalation:
+        if delegated or (kind in ("bug", "aligned") and not escalation):
             # Re-evaluate after the read-only review. A clean dispatch snapshot may be stale.
             branch_checks = {}
             if pr.get("isCrossRepository") and pr.get("mergeStateStatus") == "BLOCKED":
                 branch_checks = live_branch_checks(args.repo, pr)
             live = evaluate_pr(
                 pr, reviewer=reviewer, maintainers=maintainers, **branch_checks,
+                delegated=delegation_active(config, reviewer, maintainers),
                 trusted_fork_authors=set(config.get("trusted_fork_authors", [])),
                 external_pr_policy=config.get("external_pr_policy", DEFAULT_EXTERNAL_PR_POLICY),
             )
-            if (live["truncated_fields"] or live["mergeable"] != "MERGEABLE"
-                    or live["action"] not in {"needs_review", "ready_to_merge"}):
+            # A delegated decision may also settle a PR that was already handed off.
+            allowed = {"needs_review", "ready_to_merge"} | ({"needs_maintainer"} if delegated else set())
+            if (live["truncated_fields"] or live["mergeable"] != "MERGEABLE" or live["action"] not in allowed
+                    or live["unresolved_threads"] or not live["checks"]["all_required_green"]):
                 raise CommandError(f"automatic approval blocked: {live['action']}")
-            check_auto_review_scope(args.repo, pr)
+            check_auto_review_scope(args.repo, pr, delegated=delegated)
 
     final_body = build_review_body_with_marker(
         raw_body,
@@ -2548,6 +2627,7 @@ def cmd_post_review(args: argparse.Namespace) -> int:
         base_ref=base_ref,
         kind=kind,
         verdict=verdict,
+        delegated=delegated,
     )
 
     review_id: int | None = None
@@ -2805,6 +2885,23 @@ def cmd_approve_fork_ci(args: argparse.Namespace) -> int:
     )
 
     def require_live_approval(snapshot: dict[str, Any]) -> None:
+        if args.delegated_decision:
+            maintainers = fetch_maintainers(args.repo)
+            reviewer = configured_reviewer(config, args.reviewer)
+            decision = maintainer_decision(snapshot, maintainers=maintainers, reviewer=reviewer)
+            outside = (not delegation_active(config, reviewer, maintainers) or not verified_colleague(snapshot)
+                       or decision.incomplete or decision.changes_requested_at
+                       or files_truncated or not changed_files
+                       or any(path == REVIEWABLE_WORKFLOW or reserved_for_admin(path) for path in changed_files))
+            if not outside:
+                try:
+                    # Same target branch, reserved path and project configuration checks as the approval itself.
+                    check_auto_review_scope(args.repo, snapshot, delegated=True)
+                except CommandError:
+                    outside = True
+            if outside:
+                raise CommandError("sensitive CI is outside the delegated scope; an admin must approve it")
+            return
         decision = maintainer_decision(
             snapshot, maintainers=fetch_maintainers(args.repo),
             reviewer=configured_reviewer(config, args.reviewer), require_manual=True,
@@ -2812,7 +2909,7 @@ def cmd_approve_fork_ci(args: argparse.Namespace) -> int:
         if not decision.approved:
             raise CommandError("sensitive CI requires explicit repository admin approval on current head")
 
-    if not safe and not args.force_maintainer_approved:
+    if not safe and not (args.force_maintainer_approved or args.delegated_decision):
         raise CommandError(
             f"refusing automatic fork CI approval for PR #{args.pr_number}: {'; '.join(reasons)}"
         )
@@ -2880,8 +2977,10 @@ def cmd_merge(args: argparse.Namespace) -> int:
         )
 
     base_ref = str(pr.get("baseRefName") or "")
+    maintainers = fetch_maintainers(args.repo)
     evaluated = evaluate_pr(
-        pr, maintainers=fetch_maintainers(args.repo), reviewer=reviewer,
+        pr, maintainers=maintainers, reviewer=reviewer,
+        delegated=delegation_active(config, reviewer, maintainers),
         **live_branch_checks(args.repo, pr),
     )
     elig = evaluated["merge_eligibility"]
@@ -2890,7 +2989,11 @@ def cmd_merge(args: argparse.Namespace) -> int:
             f"PR #{args.pr_number} is NOT eligible to merge: {'; '.join(elig['blockers'])}"
         )
 
-    if (evaluated["marker"] or {}).get("kind") in ("bug", "aligned") and not evaluated["author_decision_at"]:
+    if (evaluated["marker"] or {}).get("delegated"):
+        if not evaluated["verified_colleague"]:
+            raise CommandError("delegated approval requires a verified organization member")
+        check_auto_review_scope(args.repo, pr, delegated=True)
+    elif (evaluated["marker"] or {}).get("kind") in ("bug", "aligned") and not evaluated["author_decision_at"]:
         # An earlier hand-off always requires a separate approval, already checked above.
         if not parse_review_marker(
             (pr.get("reviews") or {}).get("nodes") or [], head_sha=live_sha,
@@ -2948,6 +3051,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ci.add_argument("pr_number", type=int)
     p_ci.add_argument("head_sha")
     p_ci.add_argument("--force-maintainer-approved", action="store_true", help="Override safety check after explicit maintainer approval")
+    p_ci.add_argument("--delegated-decision", action="store_true",
+                      help="Approve a colleague's CI run after reading the diff, when an admin has delegated decisions")
     p_ci.add_argument("--dry-run", action="store_true")
     p_ci.set_defaults(func=cmd_approve_fork_ci)
 
@@ -2973,6 +3078,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--maintainer-confirmed",
         action="store_true",
         help="Required when approving/passing a product PR after explicit maintainer confirmation",
+    )
+    p_review.add_argument(
+        "--delegated-decision",
+        action="store_true",
+        help="Approve a product PR under the reviewer admin's standing delegation",
     )
     p_review.add_argument(
         "--sync-labels",
