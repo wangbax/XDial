@@ -1,6 +1,19 @@
 import AppKit
 import Libbox
 import SwiftUI
+import SystemConfiguration
+
+enum AccessMode: String {
+    case ai = "AI 分流"
+    case myIP = "MyIP 代理"
+    case company = "公司网络"
+}
+
+struct CompanyScenario: Decodable, Identifiable {
+    let id, name: String
+    let vpn, preferred: Bool
+    let rules: Int
+}
 
 @MainActor
 final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
@@ -12,13 +25,64 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     @Published var message: String?
     @Published var portText = UserDefaults.standard.string(forKey: "listenPort") ?? "5181"
 
+    @Published var mode: AccessMode = .ai
+    @Published var includeAI = true
+    @Published private(set) var scenarios: [CompanyScenario] = []
+    @Published var scenarioID = ""
+    @Published var showVPNLogin = false
+    @Published private(set) var connecting = false
+    @Published private(set) var vpnReady = false
+
+    private var monitor: Task<Void, Never>?
     private var engine: LibboxLibbox?
+    private var companyPath: String { Bundle.main.resourceURL?.appendingPathComponent("Company").path ?? "" }
+    var currentScenario: CompanyScenario? { scenarios.first { $0.id == scenarioID } }
+    var usesAI: Bool { mode == .ai || (mode == .company && includeAI) }
+    var needsUpstream: Bool { mode == .myIP || usesAI }
+    var requiresVPN: Bool { mode == .company && currentScenario?.vpn == true }
+    var locked: Bool { running || connecting }
+    var canStart: Bool {
+        !locked && (!needsUpstream || upstream != nil) && (mode != .company || currentScenario != nil)
+    }
+    var actionTitle: String {
+        if connecting { return "正在连接…" }
+        if running { return requiresVPN ? "断开 VPN" : "停止代理" }
+        return requiresVPN ? "连接公司 VPN" : "启动代理"
+    }
+    var statusTitle: String {
+        if connecting { return "连接中" }
+        guard running else { return "未启动" }
+        if requiresVPN { return vpnReady ? "公司 VPN 已连接" : "VPN 暂不可用" }
+        return "\(mode.rawValue)运行中"
+    }
     var running: Bool { diagnosticTransaction != nil }
     var address: String { "127.0.0.1:\(portText)" }
     var diagnosticLines: [Line] { profile.lines }
     var scene: Scenario? { profile.scenarios.first }
     var upstream: Line? { profile.lines.first { $0.type == "socks" } }
     var stateChanged: (() -> Void)?
+
+    func loadCompany() {
+        guard !locked, FileManager.default.fileExists(atPath: companyPath) else { return }
+        var error: NSError?
+        let raw = LibboxCompanyScenarios(companyPath, &error)
+        guard error == nil,
+              let choices = try? JSONDecoder().decode([CompanyScenario].self, from: Data(raw.utf8)),
+              !choices.isEmpty else {
+            message = "公司场景或离线规则不可用，请检查安装包。"
+            return
+        }
+        scenarios = choices
+        scenarioID = (choices.first { $0.preferred && $0.vpn } ?? choices.first { $0.vpn } ?? choices[0]).id
+        includeAI = upstream != nil
+    }
+
+    private func systemDNS() -> String? {
+        guard let state = SCDynamicStoreCopyValue(nil, "State:/Network/Global/DNS" as CFString) as? [String: Any],
+              let servers = state[kSCPropNetDNSServerAddresses as String] as? [String], !servers.isEmpty,
+              let data = try? JSONEncoder().encode(servers) else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
 
     func readV2Ray() {
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -40,7 +104,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     }
 
     private func load(_ url: URL, source: String) {
-        guard !running else { return }
+        guard !locked else { return }
         guard let input = try? String(contentsOf: url, encoding: .utf8) else {
             message = "无法读取配置文件，请检查文件和读取权限。"
             return
@@ -56,7 +120,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
 
     @discardableResult
     func install(_ choices: [Line], source: String) -> Bool {
-        guard !running, let line = choices.first, select(line) else { return false }
+        guard !locked, let line = choices.first, select(line) else { return false }
         nodes = choices
         self.source = source
         return true
@@ -64,7 +128,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
 
     @discardableResult
     func select(_ line: Line) -> Bool {
-        guard !running, let data = try? JSONEncoder().encode(line) else { return false }
+        guard !locked, let data = try? JSONEncoder().encode(line) else { return false }
         var error: NSError?
         let raw = LibboxLocalProxyProfile(String(decoding: data, as: UTF8.self), &error)
         guard error == nil, var candidate = try? JSONDecoder().decode(Profile.self, from: Data(raw.utf8)),
@@ -79,6 +143,9 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
         if let saved = defaults.string(forKey: "fallback"), saved == "direct" || saved == "local" {
             candidate.scenarios[0].defaultLineID = saved
         }
+        if let index = candidate.lines.firstIndex(where: { $0.id == "local" }) {
+            candidate.lines[index].name = "MyIP"
+        }
         selectedID = line.id
         profile = candidate
         message = nil
@@ -91,7 +158,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
             if let index, scene.bindings.indices.contains(index) { return scene.bindings[index].lineID }
             return scene.defaultLineID
         } set: { value in
-            guard !self.running, let scene = self.scene else { return }
+            guard !self.locked, let scene = self.scene else { return }
             let key: String
             if let index, scene.bindings.indices.contains(index) {
                 key = scene.bindings[index].ruleSetID
@@ -105,34 +172,82 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     }
 
     func start() {
-        guard !running, let line = upstream else { return }
+        guard canStart else { return }
+        if requiresVPN { showVPNLogin = true } else { connect() }
+    }
+
+    func connect(username: String = "", password: String = "") {
+        guard canStart else { return }
+        showVPNLogin = false
         guard let port = Int(portText), (1024...65535).contains(port) else {
             message = "本地端口应在 1024 到 65535 之间。"
             return
         }
-        if port == line.socksPort && ["localhost", "127.0.0.1", "::1"].contains(line.socksServer.lowercased()) {
+        if needsUpstream, let line = upstream, port == line.socksPort,
+           ["localhost", "127.0.0.1", "::1"].contains(line.socksServer.lowercased()) {
             message = "上游不能指向本地监听端口。"
             return
         }
-        guard let data = try? JSONEncoder().encode(profile) else {
-            message = "无法读取当前分流设置。"
+        let mode = mode, path = companyPath, scene = scenarioID, vpn = requiresVPN
+        let dns = mode == .company ? systemDNS() : ""
+        guard let dns else {
+            message = "未获取到系统 DNS，请检查网络后重试。"
             return
         }
-        var error: NSError?
-        guard let started = LibboxStartLocalProxy(String(decoding: data, as: UTF8.self), port, &error) else {
-            message = "无法启动，请检查端口是否被占用，或重新选择上游。"
-            return
+        let profileJSON: String
+        if needsUpstream {
+            guard let data = try? JSONEncoder().encode(profile) else {
+                message = "无法读取当前分流设置。"
+                return
+            }
+            profileJSON = String(decoding: data, as: UTF8.self)
+        } else {
+            profileJSON = ""
         }
-        engine = started
-        diagnosticTransaction = UUID().uuidString
-        portText = String(port)
-        UserDefaults.standard.set(portText, forKey: "listenPort")
         message = nil
+        connecting = true
         stateChanged?()
+        Task { [self] in
+            let started = await Task.detached(priority: .userInitiated) { () -> LibboxLibbox? in
+                var error: NSError?
+                switch mode {
+                case .ai: return LibboxStartLocalProxy(profileJSON, port, &error)
+                case .myIP: return LibboxStartMyIPProxy(profileJSON, port, &error)
+                case .company:
+                    return LibboxStartCompanyProxy(path, scene, dns, profileJSON, username, password, port, &error)
+                }
+            }.value
+            connecting = false
+            defer { stateChanged?() }
+            guard let started else {
+                message = vpn ? "公司 VPN 连接失败，请检查账号、网络和本机端口。" : "启动失败，请检查端口、线路和场景设置。"
+                return
+            }
+            engine = started
+            vpnReady = vpn && started.companyVPNReady()
+            diagnosticTransaction = UUID().uuidString
+            portText = String(port)
+            UserDefaults.standard.set(portText, forKey: "listenPort")
+            monitor = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    guard let self, let engine = self.engine else { return }
+                    if !engine.isRunning() {
+                        self.stop()
+                        self.message = "连接已中断，请重新启动。"
+                        return
+                    }
+                    if vpn { self.vpnReady = engine.companyVPNReady() }
+                }
+            }
+        }
     }
 
     func stop() {
         guard let engine else { return }
+        monitor?.cancel()
+        monitor = nil
+        vpnReady = false
         do {
             try engine.stop()
             message = nil
@@ -153,7 +268,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     func allowDiagnosticsProbe() -> Bool { true }
     func diagnosticLineName(_ id: String) -> String? { profile.lines.first { $0.id == id }?.name }
     func diagnosticRuleName(_ entry: ProviderConnectionEntry) -> String? {
-        guard let bindings = scene?.bindings, bindings.indices.contains(entry.rule - 1) else { return nil }
+        guard usesAI, let bindings = scene?.bindings, bindings.indices.contains(entry.rule - 1) else { return nil }
         return profile.ruleSets.first { $0.id == bindings[entry.rule - 1].ruleSetID }?.name
     }
 

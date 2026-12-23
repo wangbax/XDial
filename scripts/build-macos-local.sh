@@ -3,9 +3,25 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 make libbox-macos-xcframework
-app="build/XDial Local.app"
+output=build/personal
+if [[ -n "${XDIAL_PRIVATE_CONFIG_DIR:-}" ]]; then
+    umask 077
+    output=build/personal-company
+fi
+app="$output/XDial.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp macos/Local/Info.plist "$app/Contents/"
+if [[ -n "${XDIAL_PRIVATE_CONFIG_DIR:-}" ]]; then
+    # Use only the validated mobile seed and its offline assets. Never copy a
+    # profile library, credentials or unrelated files from the input folder.
+    company="$app/Contents/Resources/Company"
+    mkdir -p "$company/RuleSets"
+    cp "$XDIAL_PRIVATE_CONFIG_DIR/Seed.json" "$company/"
+    cp "$XDIAL_PRIVATE_CONFIG_DIR/RuleSets/manifest.json" "$company/RuleSets/"
+    # Limit synchronization to generated binary rules in the private product.
+    rsync -a --delete --include='*.srs' --exclude='*' \
+        "$XDIAL_PRIVATE_CONFIG_DIR/RuleSets/" "$company/RuleSets/"
+fi
 
 # Render the local palette without replacing the regular app's tracked icons.
 icons="build/local-icons"
@@ -22,14 +38,14 @@ plist="$dock/Contents/Info.plist"
 cp macos/Local/Info.plist "$plist"
 host_id=$(plutil -extract CFBundleIdentifier raw "$plist")
 plutil -replace CFBundleIdentifier -string "$host_id.settings-ui" "$plist"
-plutil -replace CFBundleExecutable -string XDialLocalDock "$plist"
+plutil -replace CFBundleExecutable -string XDialDock "$plist"
 plutil -replace CFBundleIconFile -string SettingsDockIcon "$plist"
 plutil -replace LSUIElement -bool false "$plist"
 "$icons/generate" "$icons/SettingsDockIcon.iconset" --dock
 iconutil -c icns "$icons/SettingsDockIcon.iconset" -o "$dock/Contents/Resources/SettingsDockIcon.icns"
 swiftc -O -target "$(uname -m)-apple-macos15.0" \
     macos/Local/LocalBuildIdentity.swift macos/Sources/XDial/SettingsDockProxyProtocol.swift \
-    macos/SettingsDockUI/main.swift -o "$dock/Contents/MacOS/XDialLocalDock"
+    macos/SettingsDockUI/main.swift -o "$dock/Contents/MacOS/XDialDock"
 codesign --force --sign - --timestamp=none "$dock"
 
 swiftc -O -target "$(uname -m)-apple-macos15.0" -D XDIAL_LOCAL \
@@ -42,7 +58,7 @@ swiftc -O -target "$(uname -m)-apple-macos15.0" -D XDIAL_LOCAL \
     macos/Sources/XDial/{Models,XDialPalette,XDialBrandPalette,RotaryDial}.swift \
     macos/Sources/XDial/{ApplicationLaunchPolicy,SettingsDockProxyProtocol,SettingsDockProxyCoordinator}.swift \
     macos/Sources/XDial/{StandaloneLineLatencyService,SettingsSearchField,LineDiagnosticsView}.swift \
-    macos/Local/*.swift -o "$app/Contents/MacOS/XDialLocal"
+    macos/Local/*.swift -o "$app/Contents/MacOS/XDial"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
 echo "Built $app"

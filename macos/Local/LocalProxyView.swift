@@ -15,11 +15,11 @@ struct LocalProxyView: View {
                 Image(nsImage: Self.dial).resizable().frame(width: 48, height: 48)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
-                        Text("XDial Local").font(.title2.bold())
-                        let status = model.running ? XDialPalette.proxyOnly : XDialPalette.textSecondary
+                        Text("XDial").font(.title2.bold())
+                        let status = model.running && model.requiresVPN && !model.vpnReady ? XDialPalette.warning : (model.running ? XDialPalette.proxyOnly : XDialPalette.textSecondary)
                         HStack(spacing: 5) {
                             Circle().fill(status).frame(width: 6, height: 6)
-                            Text(model.running ? "本机代理运行中" : "未启动")
+                            Text(model.statusTitle)
                         }
                         .font(.caption.bold()).foregroundStyle(status)
                         .padding(.horizontal, 9).padding(.vertical, 4)
@@ -29,18 +29,18 @@ struct LocalProxyView: View {
                         .foregroundStyle(XDialPalette.textSecondary).font(.callout)
                 }
                 Spacer()
-                Button(model.running ? "停止代理" : "启动代理") {
+                Button(model.actionTitle) {
                     model.running ? model.stop() : model.start()
                 }
                 .buttonStyle(LocalActionStyle(prominent: true))
-                .disabled(model.upstream == nil)
+                .disabled(!model.running && !model.canStart)
             }
 
             HStack {
                 Text("本机地址").foregroundStyle(XDialPalette.textSecondary)
                 HStack(spacing: 0) {
                     Text("127.0.0.1:")
-                    if model.running {
+                    if model.locked {
                         Text(model.portText)
                     } else {
                         TextField("端口", text: $model.portText).frame(width: 62)
@@ -60,14 +60,14 @@ struct LocalProxyView: View {
             }
 
             LocalSegments(title: "查看", selection: $section,
-                          choices: [(0, "分流设置"), (1, "AI 测速"), (2, "连接日志")], prominent: true)
+                          choices: [(0, "网络设置"), (1, "AI 测速"), (2, "连接日志")], prominent: true)
                 .frame(width: 310)
 
             Group {
                 switch section {
                 case 1: ServiceComparison(state: model).buttonStyle(LocalActionStyle())
                 case 2: ConnectionHistory(state: model)
-                default: routing
+                default: ScrollView { routing.padding(.bottom, 4) }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -76,67 +76,109 @@ struct LocalProxyView: View {
                 .font(.caption).foregroundStyle(XDialPalette.textSecondary)
         }
         .padding(20)
-        .frame(minWidth: 700, minHeight: 570)
+        .frame(minWidth: 700, minHeight: 600)
         .background(XDialPalette.canvas)
         .foregroundStyle(XDialPalette.textPrimary)
         .tint(XDialPalette.accent)
         .sheet(isPresented: $adding) { ManualNode(model: model) }
+        .sheet(isPresented: $model.showVPNLogin) { VPNLogin(model: model) }
+        .onChange(of: model.mode) { _, _ in model.message = nil }
     }
 
     private var routing: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("上游线路").font(.headline)
-                if let line = model.upstream {
-                    Text(model.source).font(.caption).foregroundStyle(XDialPalette.textSecondary)
-                    Text("\(line.socksServer) · \(String(line.socksPort))").font(.callout.monospaced())
-                        .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                }
+                LocalSegments(title: "接入方式", selection: $model.mode,
+                              choices: model.scenarios.isEmpty ? [(.ai, "AI 分流"), (.myIP, "MyIP 代理")] :
+                                [(.ai, "AI 分流"), (.myIP, "MyIP 代理"), (.company, "公司网络")])
+                    .frame(width: model.scenarios.isEmpty ? 240 : 352)
+                    .disabled(model.locked)
                 Spacer()
-                Menu("选择线路") {
-                    if model.nodes.count > 1 {
-                        ForEach(model.nodes) { node in
-                            Button {
-                                if !model.select(node) { model.message = "线路不可用。" }
-                            } label: {
-                                if model.selectedID == node.id {
-                                    Label(node.name, systemImage: "checkmark")
-                                } else {
-                                    Text(node.name)
-                                }
+                if model.locked { Text("停止后可切换接入方式").font(.caption).foregroundStyle(XDialPalette.textSecondary) }
+            }
+            if model.mode == .company {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Picker("公司场景", selection: $model.scenarioID) {
+                            ForEach(model.scenarios) { choice in
+                                Text(choice.name + (choice.vpn ? " · VPN" : " · 无需 VPN")).tag(choice.id)
                             }
                         }
-                        Divider()
+                        .frame(maxWidth: 390)
+                        Spacer()
+                        Toggle("同时启用 AI 分流", isOn: $model.includeAI)
+                            .toggleStyle(.switch).controlSize(.small)
                     }
-                    Button("重新读取 v2rayN") { model.readV2Ray() }
-                    Button("从文件导入…") { model.chooseFile() }
-                    Button("手动添加 SOCKS5…") { adding = true }
+                    if let choice = model.currentScenario {
+                        let label = choice.vpn ? "通过公司 VPN 访问内网" : "此场景不连接 VPN"
+                        Text("\(label) · \(choice.rules) 组场景规则" + (model.includeAI ? " · 其余请求遵循公司场景" : ""))
+                            .font(.caption).foregroundStyle(XDialPalette.textSecondary)
+                    }
                 }
-                .menuStyle(.borderlessButton)
-                .tint(model.running ? XDialPalette.disabled : XDialPalette.accent)
-                .fixedSize().disabled(model.running)
+                .padding(12).localSurface().disabled(model.locked)
             }
+            if model.needsUpstream { proxySettings }
+            Text(model.locked
+                 ? "关闭面板后，代理仍在菜单栏运行。"
+                 : "仅保存端口和分流选择。退出后清除本次登录信息，下次打开时重新读取 v2rayN。")
+                .font(.caption).foregroundStyle(XDialPalette.textSecondary)
+        }
+    }
 
-            if let scene = model.scene {
-                VStack(spacing: 0) {
-                    ForEach(scene.bindings.indices, id: \.self) { index in
-                        if let rule = model.profile.ruleSets.first(where: { $0.id == scene.bindings[index].ruleSetID }) {
-                            routeRow(rule.name, rule.domains.joined(separator: "  ·  "), index)
+    @ViewBuilder
+    private var proxySettings: some View {
+        HStack {
+            Text("MyIP 线路").font(.headline)
+            if let line = model.upstream {
+                Text(model.source).font(.caption).foregroundStyle(XDialPalette.textSecondary)
+                Text("\(line.socksServer) · \(String(line.socksPort))").font(.callout.monospaced())
+                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            }
+            Spacer()
+            Menu("选择线路") {
+                if model.nodes.count > 1 {
+                    ForEach(model.nodes) { node in
+                        Button {
+                            if !model.select(node) { model.message = "线路不可用。" }
+                        } label: {
+                            if model.selectedID == node.id {
+                                Label(node.name, systemImage: "checkmark")
+                            } else {
+                                Text(node.name)
+                            }
+                        }
+                    }
+                    Divider()
+                }
+                Button("重新读取 v2rayN") { model.readV2Ray() }
+                Button("从文件导入…") { model.chooseFile() }
+                Button("手动添加 SOCKS5…") { adding = true }
+            }
+            .menuStyle(.borderlessButton)
+            .tint(model.locked ? XDialPalette.disabled : XDialPalette.accent)
+            .fixedSize().disabled(model.locked)
+        }
+
+        if model.mode == .myIP && model.upstream != nil {
+            Label("发往本机端口的所有请求都走 MyIP。", systemImage: "network")
+                .frame(maxWidth: .infinity, alignment: .leading).padding(16).localSurface()
+        } else if let scene = model.scene {
+            VStack(spacing: 0) {
+                ForEach(scene.bindings.indices, id: \.self) { index in
+                    if let rule = model.profile.ruleSets.first(where: { $0.id == scene.bindings[index].ruleSetID }) {
+                        routeRow(rule.name, rule.domains.joined(separator: "  ·  "), index)
+                        if index != scene.bindings.indices.last || model.mode == .ai {
                             Rectangle().fill(XDialPalette.divider.opacity(0.65)).frame(height: 1)
                         }
                     }
-                    routeRow("其他请求", "未命中上述规则的域名和 IP 地址", nil)
                 }
-                .padding(.horizontal, 14)
-                .localSurface()
-                Text(model.running
-                     ? "停止代理后可更换上游和分流设置。关闭窗口后，代理仍在菜单栏运行。"
-                     : "只保存端口和分流选择。上游凭据只在内存中使用，重新打开时会尝试读取 v2rayN。")
-                    .font(.caption).foregroundStyle(XDialPalette.textSecondary)
-            } else {
-                ContentUnavailableView("请选择上游线路", systemImage: "network",
-                                       description: Text("支持 v2rayN 的 Xray 配置和 SOCKS5 分享链接文件。"))
+                if model.mode == .ai { routeRow("其他请求", "未命中上述规则的域名和 IP 地址", nil) }
             }
+            .padding(.horizontal, 14)
+            .localSurface()
+        } else {
+            ContentUnavailableView("请选择上游线路", systemImage: "network",
+                                   description: Text("支持 v2rayN 的 Xray 配置和 SOCKS5 分享链接文件。"))
         }
     }
 
@@ -146,11 +188,43 @@ struct LocalProxyView: View {
             Text(domains).foregroundStyle(XDialPalette.textSecondary).lineLimit(1).truncationMode(.tail).help(domains)
             Spacer(minLength: 0)
             LocalSegments(title: title, selection: model.route(index),
-                          choices: [("direct", "直连"), ("local", "SOCKS5")])
+                          choices: [("direct", "直连"), ("local", "MyIP")])
                 .frame(width: 174)
-                .disabled(model.running)
+                .disabled(model.locked)
         }
         .frame(height: 48)
+    }
+}
+
+private struct VPNLogin: View {
+    @ObservedObject var model: LocalProxyModel
+    @State private var username = ""
+    @State private var password = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Label("连接公司 VPN", systemImage: "lock.shield").font(.title3.bold())
+            Text(model.currentScenario?.name ?? "").foregroundStyle(XDialPalette.textSecondary)
+            Form {
+                TextField("公司账号", text: $username)
+                SecureField("密码", text: $password)
+            }
+            Text("仅用于本次 VPN 连接。连接后，本机其他进程也可以通过此端口访问公司网络。")
+                .font(.caption).foregroundStyle(XDialPalette.textSecondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("取消") { model.showVPNLogin = false }.keyboardShortcut(.cancelAction)
+                Button("连接") {
+                    model.connect(username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
+                    password = ""
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
+            }
+        }
+        .padding(22).frame(width: 420)
+        .background(XDialPalette.canvas)
+        .tint(XDialPalette.accent)
     }
 }
 

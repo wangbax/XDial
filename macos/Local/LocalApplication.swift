@@ -26,6 +26,7 @@ final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         model.stateChanged = { [weak self] in self?.updateMenu() }
         model.readV2Ray()
+        model.loadCompany()
         updateMenu()
         showWindow()
     }
@@ -45,32 +46,32 @@ final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         }
         image.isTemplate = true
         item.button?.image = image
-        item.button?.toolTip = running ? "XDial Local · \(model.address)" : "XDial Local"
+        item.button?.toolTip = running ? "XDial · \(model.address)" : "XDial"
         let menu = NSMenu()
-        menu.addItem(withTitle: "显示 XDial Local 控制面板", action: #selector(showWindow), keyEquivalent: "")
+        menu.addItem(withTitle: "显示 XDial 控制面板", action: #selector(showWindow), keyEquivalent: "")
         menu.addItem(.separator())
         if running {
             menu.addItem(withTitle: "复制 SOCKS5h 地址", action: #selector(copySOCKS), keyEquivalent: "")
             menu.addItem(withTitle: "复制 HTTP 地址", action: #selector(copyHTTP), keyEquivalent: "")
         }
-        menu.addItem(withTitle: running ? "停止代理" : "启动代理", action: #selector(toggle), keyEquivalent: "")
+        menu.addItem(withTitle: model.actionTitle, action: #selector(toggle), keyEquivalent: "")
         menu.addItem(.separator())
-        menu.addItem(withTitle: "退出 XDial Local", action: #selector(quit), keyEquivalent: "q")
+        menu.addItem(withTitle: "退出 XDial", action: #selector(quit), keyEquivalent: "q")
         for entry in menu.items where !entry.isSeparatorItem { entry.target = self }
         item.menu = menu
     }
 
     @objc private func showWindow() {
         if window == nil {
-            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 740, height: 606),
+            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 770, height: 704),
                                  styleMask: [.titled, .closable, .resizable, .miniaturizable],
                                  backing: .buffered, defer: false)
-            panel.title = "XDial Local"
+            panel.title = "XDial"
             panel.hidesOnDeactivate = false
             panel.isReleasedWhenClosed = false
             panel.delegate = self
             panel.contentView = NSHostingView(rootView: LocalProxyView(model: model))
-            panel.contentMinSize = NSSize(width: 700, height: 570)
+            panel.contentMinSize = NSSize(width: 700, height: 600)
             panel.center()
             window = panel
         }
@@ -98,7 +99,7 @@ final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
 
     @objc private func toggle() {
         if model.running { model.stop() } else { model.start() }
-        if model.message != nil || model.upstream == nil { showWindow() }
+        if model.message != nil || model.showVPNLogin || (!model.locked && !model.canStart) { showWindow() }
     }
     @objc private func copySOCKS() { model.copyAddress("socks5h") }
     @objc private func copyHTTP() { model.copyAddress("http") }

@@ -39,10 +39,5 @@ func StartLocalProxy(profileJSON string, port int) (*Libbox, error) {
 	if err != nil {
 		return nil, err
 	}
-	engine := New(nil)
-	engine.platform.kernelRoutedUnderlay = true
-	if err = engine.StartStandalone(string(raw)); err != nil {
-		return nil, err
-	}
-	return engine, nil
+	return startLoopback(raw, nil, "", "")
 }
