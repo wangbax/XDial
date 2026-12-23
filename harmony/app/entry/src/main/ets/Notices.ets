@@ -29,6 +29,7 @@ function updateDrop(action: () => Promise<void>): void {
 export class SessionNotices {
   private active: boolean = false;
   private interrupted: boolean = false;
+  private outages: number = 0;
   private selected: number = 0;
   private redialTarget: number = 0;
 
@@ -53,14 +54,27 @@ export class SessionNotices {
         this.post(dir, Option.NotifyDrop, recovering ? '意外断线，正在重连' : '连接已中断',
           recovering ? 'Connection lost. Reconnecting…' : 'Connection lost');
       }
+    } else if (!recovering && this.interrupted) {
+      this.finishDrop(dir, false);
     }
     if (!recovering) this.reset();
   }
 
-  connected(dir: string, selected: number): void {
-    if (this.interrupted && enabled(dir, Option.NotifyDrop)) {
+  private finishDrop(dir: string, recovered: boolean): void {
+    if (!enabled(dir, Option.NotifyDrop)) {
+      updateDrop(() => notificationManager.cancel(DROP_ID));
+    } else if (recovered) {
       this.post(dir, Option.NotifyDrop, '已重连', 'Reconnected');
+    } else {
+      this.post(dir, Option.NotifyDrop, '连接已中断', 'Connection lost');
     }
+  }
+
+  connected(dir: string, selected: number, outages: number = 0): void {
+    // The first accepted snapshot establishes a baseline after UI recreation.
+    if (this.active && outages > this.outages) this.lost(dir, true);
+    this.outages = outages;
+    if (this.interrupted) this.finishDrop(dir, true);
     this.interrupted = false;
     this.active = true;
     if (!selected) return;

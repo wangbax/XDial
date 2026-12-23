@@ -29,6 +29,7 @@ export interface Snapshot extends Request {
   network: string;
   sampledAt: number;
   connectedAt: number;
+  outages?: number;
   upload: number;
   download: number;
 }

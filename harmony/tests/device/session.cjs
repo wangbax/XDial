@@ -424,6 +424,53 @@ async function open() {
   kit.SessionKeepAlive.sync = originalTask;
   console.log('Harmony background ownership and repeated recovery passed');
 
+  const dropEvents = [];
+  const originalManager = kit.notificationManager;
+  let notify = true;
+  kit.enabled = (dir, key) => key === kit.Option.NotifyDrop ? notify : readOption(dir, key);
+  kit.notificationManager = { ...originalManager,
+    async publish(request) { dropEvents.push([request.id, request.content.normal.text]); },
+    async cancel(id) { dropEvents.push([id, 'cancel']); }
+  };
+  for (const recovered of [true, false]) {
+    for (const muted of [true, false]) {
+      notify = true;
+      const observer = new kit.SessionNotices();
+      observer.connected('', 1, 4);
+      observer.lost('', true);
+      observer.lost('', true);
+      notify = !muted;
+      for (let i = 0; i < 2; i++) {
+        if (recovered) observer.connected('', 1, 5);
+        else observer.lost('', false);
+      }
+      await flushAlerts();
+      assert.deepEqual(dropEvents.splice(0), [[1701, '意外断线，正在重连'],
+        [1701, muted ? 'cancel' : recovered ? '已重连' : '连接已中断']]);
+    }
+  }
+  host = await open();
+  await host.start();
+  receipt = current;
+  sample(1100, 0, 0, { outages: 2 });
+  const change = JSON.stringify({ generation: current, request: '' });
+  reply(change);
+  const missed = query;
+  reply(change);
+  reply(JSON.stringify({ ...missed, phase: 'waiting_network', epoch: 4, outages: 3 }));
+  await flushAlerts();
+  assert.deepEqual(dropEvents, [], 'no replay on open or stale reply');
+  sample(1400, 0, 0, { epoch: 5, outages: 3 });
+  reply(change);
+  sample(1500, 0, 0, { epoch: 6, outages: 3 });
+  await flushAlerts();
+  assert.deepEqual(dropEvents, [[1701, '意外断线，正在重连'], [1701, '已重连']]);
+  await host.stop();
+  await flushAlerts();
+  host.close();
+  kit.notificationManager = originalManager;
+  console.log('Harmony outage completion, muted recovery and brief outage passed');
+
   // A stop must also retire a notification whose publish is still in flight.
   const posted = new Map([[1702, 'scene'], [9000, 'live view']]);
   const cancelled = [];
@@ -620,6 +667,18 @@ async function open() {
   kit.default.recover = async () => status();
   await waiting.reconcile('retry');
   assert.equal(confirmations, 1);
+  const snapshots = [];
+  waiting.bus = { send(_, raw) { snapshots.push(JSON.parse(raw)); } };
+  const readSnapshot = async () => {
+    await waiting.answer(JSON.stringify({ generation: 'active', request: 'read' }));
+    return snapshots.pop().outages;
+  };
+  assert.equal(await readSnapshot(), 0, 'startup retries are not outages');
+  for (const phase of ['waiting_network', 'backoff', 'backoff', 'connected']) {
+    kit.default.recover = async () => JSON.stringify({ ...JSON.parse(status()), state: { phase, epoch } });
+    await waiting.reconcile('retry');
+  }
+  assert.equal(await readSnapshot(), 1, 'one outage retained across retries and recovery');
   clearTimeout(watchdog);
   console.log('Harmony failure redaction and readiness receipt passed');
 })().catch(err => { console.error(err); process.exitCode = 1; });

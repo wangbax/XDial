@@ -352,7 +352,8 @@ export class SessionHost {
     }
     try {
       if (state.phase === 'connected') {
-        this.notices.connected(this.dir, scenes && scenes === this.confirmedScenarios ? scenes.selected : 0);
+        this.notices.connected(this.dir, scenes && scenes === this.confirmedScenarios ? scenes.selected : 0,
+          state.outages);
       } else if (state.phase === 'waiting_network' || state.phase === 'backoff') {
         this.notices.lost(this.dir, true);
       } else if (state.phase === 'failed' || state.phase === 'disconnected') {
@@ -453,6 +454,7 @@ export class SessionHost {
           }
           this.intent.clear(id);
           this.generation = '';
+          if (recover) this.notices.lost(this.dir, false);
           this.render('连接超时，请检查 VPN 授权', undefined, 'attention');
         } catch {
           this.render('会话状态待确认', undefined, 'attention');
@@ -465,6 +467,7 @@ export class SessionHost {
       clearTimeout(this.launchTimer);
       this.busy = false;
       try { this.intent.clear(this.generation); this.generation = ''; } catch {}
+      if (recover) this.notices.lost(this.dir, false);
       this.render('未获得 VPN 授权或启动失败', undefined, 'attention');
       return;
     }
