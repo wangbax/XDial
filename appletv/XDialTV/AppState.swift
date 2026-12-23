@@ -3375,8 +3375,7 @@ final class AppState: ObservableObject {
         let manualRules = profile.ruleSets
             .filter { $0.type == "manual" && $0.enabled && !$0.isConnectivityTestRule }
             .map { $0.id }
-        let remoteRuleSet = profile.ruleSets
-            .first(where: { $0.type == "url" && $0.enabled })?.id ?? ""
+        let remoteRuleSets = profile.ruleSets.filter { $0.type == "url" && $0.enabled }
 
         var s: Scenario
         switch template {
@@ -3389,20 +3388,25 @@ final class AppState: ObservableObject {
         case .domestic:
             s = Profile.templateDomestic(
                 ruleSetIDs: manualRules,
-                remoteRuleSetID: remoteRuleSet,
+                remoteRuleSets: remoteRuleSets,
                 vpnLineID: vpn,
                 directLineID: direct
             )
         case .domesticSS:
             s = Profile.templateDomesticSS(
                 ruleSetIDs: manualRules,
-                remoteRuleSetID: remoteRuleSet,
+                remoteRuleSets: remoteRuleSets,
                 vpnLineID: vpn,
                 ssLineID: ss,
                 directLineID: direct
             )
         case .blank:
             s = Scenario(id: UUID().uuidString, name: name, defaultLineID: direct)
+        }
+        // Tailscale 没有出口节点时到不了公网，不能当默认出口。
+        if let line = profile.lines.first(where: { $0.id == s.defaultLineID }),
+           line.type == "tailscale", line.tailscaleExitNode.trimmingCharacters(in: .whitespaces).isEmpty {
+            s.defaultLineID = direct
         }
         s.name = name
         profile.scenarios.append(s)

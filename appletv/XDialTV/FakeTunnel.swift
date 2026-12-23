@@ -491,8 +491,7 @@ extension AppState {
             let manualRuleSetIDs = profile.ruleSets
                 .filter { $0.type == "manual" && !$0.isConnectivityTestRule }
                 .map { $0.id }
-            let remoteRuleSetID = profile.ruleSets
-                .first(where: { $0.type == "url" && $0.enabled })?.id ?? ""
+            let remoteRuleSets = profile.ruleSets.filter { $0.type == "url" && $0.enabled }
 
             let overseas = Profile.templateOverseas(
                 ruleSetIDs: manualRuleSetIDs,
@@ -501,7 +500,7 @@ extension AppState {
             )
             let domestic = Profile.templateDomestic(
                 ruleSetIDs: manualRuleSetIDs,
-                remoteRuleSetID: remoteRuleSetID,
+                remoteRuleSets: remoteRuleSets,
                 vpnLineID: vpnID,
                 directLineID: directID
             )
