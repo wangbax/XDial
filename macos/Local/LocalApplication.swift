@@ -104,8 +104,17 @@ final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
     @objc private func copySOCKS() { model.copyAddress("socks5h") }
     @objc private func copyHTTP() { model.copyAddress("http") }
     @objc private func quit() { NSApp.terminate(nil) }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !model.applyingProxy else { return .terminateCancel }
+        model.stop()
+        if model.running {
+            showWindow()
+            return .terminateCancel
+        }
+        return .terminateNow
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         dock.dismiss()
-        model.stop()
     }
 }

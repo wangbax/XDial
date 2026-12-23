@@ -33,6 +33,20 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     @Published private(set) var connecting = false
     @Published private(set) var vpnReady = false
 
+    @Published private(set) var linkedServices = Set(UserDefaults.standard.stringArray(forKey: "linkedProxyServices") ?? [])
+    @Published private(set) var systemProxyActive = false
+    @Published private(set) var applyingProxy = false
+    private var ownedServices = Set<String>()
+    var linked: Bool { !linkedServices.isEmpty }
+    var proxySummary: String {
+        if applyingProxy { return "正在更新系统代理…" }
+        if running && systemProxyActive {
+            return linked ? "系统代理已接入，停止或正常退出时自动关闭。" : "系统代理已指向此端口，尚未启用启停联动。"
+        }
+        if linked && !running { return "启动后接入系统代理，停止时自动关闭。" }
+        return "仅处理发往本机端口的请求。"
+    }
+
     private var monitor: Task<Void, Never>?
     private var engine: LibboxLibbox?
     private var companyPath: String { Bundle.main.resourceURL?.appendingPathComponent("Company").path ?? "" }
@@ -40,7 +54,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     var usesAI: Bool { mode == .ai || (mode == .company && includeAI) }
     var needsUpstream: Bool { mode == .myIP || usesAI }
     var requiresVPN: Bool { mode == .company && currentScenario?.vpn == true }
-    var locked: Bool { running || connecting }
+    var locked: Bool { running || connecting || applyingProxy }
     var canStart: Bool {
         !locked && (!needsUpstream || upstream != nil) && (mode != .company || currentScenario != nil)
     }
@@ -228,6 +242,8 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
             diagnosticTransaction = UUID().uuidString
             portText = String(port)
             UserDefaults.standard.set(portText, forKey: "listenPort")
+            if linked { setProxyLink(true) }
+            systemProxyActive = LocalSystemProxy.active(port: port)
             monitor = Task { [weak self] in
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(2)) } catch { return }
@@ -238,13 +254,52 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
                         return
                     }
                     if vpn { self.vpnReady = engine.companyVPNReady() }
+                    let active = LocalSystemProxy.active(port: port)
+                    if active != self.systemProxyActive { self.systemProxyActive = active }
                 }
             }
         }
     }
 
+    func setProxyLink(_ enable: Bool) {
+        guard !applyingProxy, let port = Int(portText), running || !enable else { return }
+        if enable {
+            guard applyProxy(true, port: port) else { return }
+            if !linked { linkedServices = ownedServices }
+        } else {
+            guard applyProxy(false, port: port) else { return }
+            linkedServices = []
+        }
+        UserDefaults.standard.set(Array(linkedServices), forKey: "linkedProxyServices")
+        message = nil
+    }
+
+    private func applyProxy(_ enable: Bool, port: Int) -> Bool {
+        if !enable && ownedServices.isEmpty { return true }
+        applyingProxy = true
+        defer {
+            systemProxyActive = LocalSystemProxy.active(port: port)
+            applyingProxy = false
+        }
+        do {
+            let scope = enable ? (linked ? linkedServices : nil) : ownedServices
+            let services = try LocalSystemProxy.setEnabled(enable, port: port, services: scope)
+            if enable && services.isEmpty {
+                message = "没有匹配的网络服务。请先将 HTTP、HTTPS 和 SOCKS 代理都设为本机地址。"
+                return false
+            }
+            ownedServices = services
+            return true
+        } catch {
+            message = enable ? "未能启用系统代理，请检查网络设置。本机端口仍可使用。"
+                             : "未能关闭系统代理，已保留本机监听。请检查网络设置后重试。"
+            return false
+        }
+    }
+
     func stop() {
-        guard let engine else { return }
+        guard !applyingProxy, let engine, let port = Int(portText), applyProxy(false, port: port) else { return }
+        systemProxyActive = false
         monitor?.cancel()
         monitor = nil
         vpnReady = false

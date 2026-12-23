@@ -25,7 +25,7 @@ struct LocalProxyView: View {
                         .padding(.horizontal, 9).padding(.vertical, 4)
                         .background(status.opacity(0.11), in: Capsule())
                     }
-                    Text("仅处理发往本机端口的请求，保留现有系统代理。")
+                    Text(model.proxySummary)
                         .foregroundStyle(XDialPalette.textSecondary).font(.callout)
                 }
                 Spacer()
@@ -33,14 +33,14 @@ struct LocalProxyView: View {
                     model.running ? model.stop() : model.start()
                 }
                 .buttonStyle(LocalActionStyle(prominent: true))
-                .disabled(!model.running && !model.canStart)
+                .disabled(model.applyingProxy || (!model.running && !model.canStart))
             }
 
             HStack {
                 Text("本机地址").foregroundStyle(XDialPalette.textSecondary)
                 HStack(spacing: 0) {
                     Text("127.0.0.1:")
-                    if model.locked {
+                    if model.locked || model.linked {
                         Text(model.portText)
                     } else {
                         TextField("端口", text: $model.portText).frame(width: 62)
@@ -49,6 +49,10 @@ struct LocalProxyView: View {
                 .monospaced().fontWeight(.semibold).foregroundStyle(XDialPalette.accent)
                 .textSelection(.enabled)
                 Spacer()
+                Toggle("系统代理联动", isOn: Binding(get: { model.linked }, set: model.setProxyLink))
+                    .toggleStyle(.switch).controlSize(.small)
+                    .disabled(model.applyingProxy || model.connecting || (!model.running && !model.linked))
+                    .help("启动后可联动已经指向本机地址的 HTTP、HTTPS 和 SOCKS 代理。关闭联动后可更改端口。")
                 Button("复制 SOCKS5h") { model.copyAddress("socks5h") }
                 Button("复制 HTTP") { model.copyAddress("http") }
             }
@@ -120,7 +124,7 @@ struct LocalProxyView: View {
             if model.needsUpstream { proxySettings }
             Text(model.locked
                  ? "关闭面板后，代理仍在菜单栏运行。"
-                 : "仅保存端口和分流选择。退出后清除本次登录信息，下次打开时重新读取 v2rayN。")
+                 : "仅保存端口、分流和联动选择。下次打开时重新读取 v2rayN 配置，无需运行 v2rayN。")
                 .font(.caption).foregroundStyle(XDialPalette.textSecondary)
         }
     }
