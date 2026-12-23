@@ -87,6 +87,7 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
   private network: string = '';
   private scenes: ScenarioSession = new ScenarioSession();
   private connectedAt: number = -1;
+  private outages: number = 0;
 
   private startupStage: string = 'session';
 
@@ -169,7 +170,7 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
         { upload_bytes: 0, download_bytes: 0 };
       const reply: Snapshot = { generation: this.session, request: cmd.request,
         scenarios: this.scenes.view, ticket: this.scenes.ticket, reconnect: this.scenes.reconnect, notice: this.scenes.status(),
-        phase: this.lease.phase, epoch: this.lease.epoch, network: this.network,
+        phase: this.lease.phase, epoch: this.lease.epoch, network: this.network, outages: this.outages,
         sampledAt: systemDateTime.getUptime(systemDateTime.TimeType.STARTUP), connectedAt: this.connectedAt,
         upload: traffic.upload_bytes, download: traffic.download_bytes };
       this.bus?.send(REPLY, JSON.stringify(reply));
@@ -257,6 +258,11 @@ export default class XDialVpnAbility extends VpnExtensionAbility {
       }
       if (this.closed) return;
       const state = result.state.phase + ' #' + result.state.epoch + ' ' + net.type;
+      // A brief outage can start and end between two UI queries.
+      if (this.connectedAt >= 0 && (result.state.phase === 'waiting_network' || result.state.phase === 'backoff') &&
+        this.lease.phase !== 'waiting_network' && this.lease.phase !== 'backoff') {
+        this.outages++;
+      }
       this.lease = result.state;
       this.scenes.view = result.scenarios;
       this.network = net.index > 0 ? net.type : '';

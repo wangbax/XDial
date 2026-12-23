@@ -214,12 +214,11 @@ export struct Settings {
       if (this.saved.accounts.length) {
         Accounts({ items: this.saved.accounts, compact: true, blocked: this.busy, open: this.openAccount })
       }
-      Column({ space: 8 }) {
-        this.settingsHeading({ text: this.tr('连接', 'Connection') })
-        Preferences({ mode: $mode, notice: $notice, status: this.local(this.session.title), wide: this.wide })
-        this.footnote({ text: this.tr('打开 XDial 时连接一次。手动断开后，切到后台再回来不会重新连接。',
-          'Connect once at launch. Returning after a manual disconnect will not reconnect.') })
-      }.width('100%').alignItems(HorizontalAlign.Start)
+      Preferences({ mode: $mode, notice: $notice, status: this.local(this.session.title), wide: this.wide,
+        connectionHeading: () => { this.settingsHeading({ text: this.tr('连接', 'Connection') }) },
+        notificationHeading: () => { this.settingsHeading({ text: this.tr('通知', 'Notifications') }) },
+        footer: () => { this.footnote({ text: this.tr('打开 XDial 时连接一次。手动断开后，切到后台再回来不会重新连接。',
+          'Connect once at launch. Returning after a manual disconnect will not reconnect.') }) } })
       Column({ space: 8 }) {
         this.settingsHeading({ text: this.tr('高级', 'Advanced') })
         Column() {

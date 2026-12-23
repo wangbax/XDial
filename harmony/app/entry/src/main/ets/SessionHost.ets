@@ -1,3 +1,4 @@
+import { SessionNotices } from './Notices';
 import { localize } from './Language';
 import { Option, enabled } from './ConnectionSettings';
 import { ExtensionBinding } from './ExtensionBinding';
@@ -63,6 +64,7 @@ function clockPart(n: number): string {
 }
 
 export class SessionHost {
+  private notices: SessionNotices = new SessionNotices();
   private previous?: Snapshot;
   private probeRequest: string = '';
   private probeTimer: number = -1;
@@ -152,6 +154,7 @@ export class SessionHost {
     try {
       const stopping = this.intent.stopping();
       this.stopping = !!stopping;
+      if (this.stopping) this.notices.stopped();
       this.generation = stopping || this.intent.current();
       await this.bus.listen(REPLY, raw => this.receive(raw));
       if (this.disposed) return;
@@ -345,6 +348,18 @@ export class SessionHost {
     try {
       this.background(state);
     } catch {
+      // Background ownership may be unavailable on this system.
+    }
+    try {
+      if (state.phase === 'connected') {
+        this.notices.connected(this.dir, scenes && scenes === this.confirmedScenarios ? scenes.selected : 0,
+          state.outages);
+      } else if (state.phase === 'waiting_network' || state.phase === 'backoff') {
+        this.notices.lost(this.dir, true);
+      } else if (state.phase === 'failed' || state.phase === 'disconnected') {
+        this.notices.lost(this.dir, false);
+      }
+    } catch {
       // A platform service failure must not interrupt session reconciliation.
     }
     if (this.visible) this.render(title, state);
@@ -365,6 +380,7 @@ export class SessionHost {
         const recover = !this.stopping && this.intent.current() === this.generation &&
           this.intent.confirmed(this.generation) && !this.restarted && enabled(this.dir, Option.OnDrop);
         this.releaseBackground();
+        if (!this.stopping) this.notices.lost(this.dir, recover && this.visible, recover);
         // Never open a permission prompt in the background. Keep the verified
         // intent for show() to reconcile when the user returns.
         if (recover && !this.visible) {
@@ -411,9 +427,10 @@ export class SessionHost {
     this.missing(this.pending);
   }
 
-  async start(recover: boolean = false): Promise<void> {
+  async start(recover: boolean = false, redialTarget: number = 0): Promise<void> {
     if (this.disposed || !this.ready || this.busy || this.generation) return;
     if (!recover) {
+      this.notices.reset(redialTarget);
       this.restarted = false;
     }
     this.busy = true;
@@ -437,6 +454,7 @@ export class SessionHost {
           }
           this.intent.clear(id);
           this.generation = '';
+          if (recover) this.notices.lost(this.dir, false);
           this.render('连接超时，请检查 VPN 授权', undefined, 'attention');
         } catch {
           this.render('会话状态待确认', undefined, 'attention');
@@ -449,6 +467,7 @@ export class SessionHost {
       clearTimeout(this.launchTimer);
       this.busy = false;
       try { this.intent.clear(this.generation); this.generation = ''; } catch {}
+      if (recover) this.notices.lost(this.dir, false);
       this.render('未获得 VPN 授权或启动失败', undefined, 'attention');
       return;
     }
@@ -474,6 +493,7 @@ export class SessionHost {
     this.render('正在断开', undefined, 'working');
     try {
       this.intent.requestStop(id);
+      this.notices.stopped();
       this.releaseBackground();
       this.stopping = true;
       await vpnExtension.stopVpnExtensionAbility(vpnWant(this.bundle, command(id)));

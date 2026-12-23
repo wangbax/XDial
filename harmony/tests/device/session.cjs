@@ -54,7 +54,7 @@ for (const lines of [true, false]) {
     assert.equal(draft.name.trim(), name ?? '');
   }
 }
-for (const name of ['Language', 'ConnectionSettings', 'Diagnostics', 'ExtensionBinding', 'SessionKeepAlive']) {
+for (const name of ['Language', 'ConnectionSettings', 'Notices', 'Diagnostics', 'ExtensionBinding', 'SessionKeepAlive']) {
   Object.assign(kit, loadModule(name, kit));
 }
 const source = fs.readFileSync('harmony/app/entry/src/main/ets/SessionHost.ets', 'utf8');
@@ -81,7 +81,39 @@ async function open() {
   return host;
 }
 (async () => {
+  const alerts = [];
+  const flushAlerts = () => new Promise(resolve => setImmediate(resolve));
+  let permission = false, prompts = 0;
+  kit.notificationManager = {
+    SlotType: { SERVICE_INFORMATION: 1 },
+    ContentType: { NOTIFICATION_CONTENT_BASIC_TEXT: 1 },
+    async isNotificationEnabled() { return permission; },
+    async requestEnableNotification() { prompts++; },
+    async cancel() {},
+    async publish(request) { alerts.push([request.id, request.content.normal.text]); }
+  };
+  const quiet = new kit.SessionNotices();
+  quiet.connected('', 1);
+  quiet.connected('', 2);
+  quiet.lost('', true);
+  quiet.connected('', 2);
+  assert.deepEqual(alerts, [], 'alerts default off');
+  const readOption = kit.enabled;
+  kit.enabled = (dir, key) => key === kit.Option.NotifyScene || key === kit.Option.NotifyDrop || readOption(dir, key);
+  const redial = new kit.SessionNotices();
+  redial.reset(2);
+  redial.connected('', 2);
+  redial.connected('', 2);
+  assert.deepEqual(alerts.splice(0), [[1702, '场景已切换']]);
   let host = await open();
+  redial.lost('', false);
+  redial.connected('', 2);
+  await flushAlerts();
+  assert.deepEqual(alerts.splice(0), [[1701, '连接已中断']]);
+  assert.equal(await kit.authorize({}), false);
+  permission = true;
+  assert.equal(await kit.authorize({}), true);
+  assert.equal(prompts, 1);
   await Promise.all([host.start(), host.start()]);
   assert.equal(starts, 1);
   receipt = current;
@@ -175,6 +207,7 @@ async function open() {
   assert.equal(view.scenarios.selected, 1);
   assert.equal(view.switching, 0);
   assert.match(view.notice, /切换失败/);
+  assert.deepEqual(alerts, [], 'no alert on startup, stale replies or failed selection');
   assert.doesNotMatch(api.diagnosticReport(view), /切换失败|保留原场景/);
   assert.match(api.diagnosticReport(view), /场景序号：1/);
   host.select(2);
@@ -214,6 +247,8 @@ async function open() {
   sample(3678500, 350, 900, switched);
   assert.equal(view.scenarios.selected, 2);
   assert.equal(view.downBits, '—');
+  await flushAlerts();
+  assert.deepEqual(alerts.splice(0), [[1702, '场景已切换'], [1701, '意外断线，正在重连'], [1701, '已重连']]);
   console.log('Harmony home traffic and selection passed');
   processes.push('app:vpn');
   await tick();
@@ -257,6 +292,8 @@ async function open() {
   answer({ ...query, generation: first.generation });
   assert.equal(view.title, '正在核对会话');
   answer(query);
+  await flushAlerts();
+  assert.deepEqual(alerts.splice(0), [[1701, '意外断线，正在重连'], [1701, '已重连']]);
   // A manual stop wins even if the process list arrives after it.
   kit.appManager.getRunningProcessInformation = () => new Promise(resolve => { resolveLookup = resolve; });
   await tick();
@@ -269,6 +306,8 @@ async function open() {
   await tick(2000);
   assert.equal(view.title, '正在断开');
   assert.equal(view.dialPhase, 'working');
+  assert.deepEqual(alerts, [], 'manual stop cannot generate an outage');
+  kit.enabled = readOption;
   assert.equal(view.canStart, false);
   answer(query);
   assert.equal(view.title, '正在断开');
@@ -384,6 +423,141 @@ async function open() {
   kit.ExtensionBinding.sync = originalBind;
   kit.SessionKeepAlive.sync = originalTask;
   console.log('Harmony background ownership and repeated recovery passed');
+
+  const dropEvents = [];
+  const originalManager = kit.notificationManager;
+  let notify = true;
+  kit.enabled = (dir, key) => key === kit.Option.NotifyDrop ? notify : readOption(dir, key);
+  kit.notificationManager = { ...originalManager,
+    async publish(request) { dropEvents.push([request.id, request.content.normal.text]); },
+    async cancel(id) { dropEvents.push([id, 'cancel']); }
+  };
+  for (const outcome of ['connected', 'waiting', 'muted', 'failed', 'timeout', 'stop']) {
+    notify = true;
+    host = await open();
+    await host.start();
+    receipt = current;
+    sample(1100, 0, 0);
+    const before = starts;
+    host.hide();
+    if (outcome === 'waiting' || outcome === 'muted') {
+      sample(1200, 0, 0, { phase: 'waiting_network' });
+      await flushAlerts();
+      assert.deepEqual(dropEvents.splice(0), [[1701, '意外断线，正在重连']]);
+      notify = outcome !== 'muted';
+      await tick(10000);
+    }
+    await tick(2000);
+    await flushAlerts();
+    assert.equal(starts, before);
+    assert.equal(timers.size, 0);
+    assert.deepEqual(dropEvents.splice(0), [[1701, notify ? '连接已中断' : 'cancel']]);
+    if (outcome === 'failed') kit.vpnExtension.startVpnExtensionAbility = async () => { throw Error('denied'); };
+    let resume;
+    if (outcome === 'timeout') kit.vpnExtension.startVpnExtensionAbility = () => new Promise(r => { resume = r; });
+    host.show();
+    if (outcome === 'stop') {
+      await host.stop();
+    } else {
+      const recovery = tick(2000);
+      if (outcome === 'timeout') {
+        await flushAlerts();
+        await tick(45000);
+        resume();
+      }
+      await recovery;
+      if (outcome === 'failed' || outcome === 'timeout') {
+        assert.equal(view.canStart, true);
+        kit.vpnExtension.startVpnExtensionAbility = launch;
+        await host.start();
+      }
+      receipt = current;
+      sample(1500, 0, 0);
+    }
+    await flushAlerts();
+    const expected = outcome === 'stop' ? [[1701, 'cancel']] :
+      ['connected', 'waiting'].includes(outcome) ? [[1701, '已重连']] : [];
+    assert.deepEqual(dropEvents.splice(0), expected, outcome);
+    if (current) await host.stop();
+    await flushAlerts();
+    dropEvents.length = 0;
+    host.close();
+  }
+  console.log('Harmony deferred foreground recovery alerts passed');
+  for (const recovered of [true, false]) {
+    for (const muted of [true, false]) {
+      notify = true;
+      const observer = new kit.SessionNotices();
+      observer.connected('', 1, 4);
+      observer.lost('', true);
+      observer.lost('', true);
+      notify = !muted;
+      for (let i = 0; i < 2; i++) {
+        if (recovered) observer.connected('', 1, 5);
+        else observer.lost('', false);
+      }
+      await flushAlerts();
+      assert.deepEqual(dropEvents.splice(0), [[1701, '意外断线，正在重连'],
+        [1701, muted ? 'cancel' : recovered ? '已重连' : '连接已中断']]);
+    }
+  }
+  host = await open();
+  await host.start();
+  receipt = current;
+  sample(1100, 0, 0, { outages: 2 });
+  const change = JSON.stringify({ generation: current, request: '' });
+  reply(change);
+  const missed = query;
+  reply(change);
+  reply(JSON.stringify({ ...missed, phase: 'waiting_network', epoch: 4, outages: 3 }));
+  await flushAlerts();
+  assert.deepEqual(dropEvents, [], 'no replay on open or stale reply');
+  sample(1400, 0, 0, { epoch: 5, outages: 3 });
+  reply(change);
+  sample(1500, 0, 0, { epoch: 6, outages: 3 });
+  await flushAlerts();
+  assert.deepEqual(dropEvents, [[1701, '意外断线，正在重连'], [1701, '已重连']]);
+  await host.stop();
+  await flushAlerts();
+  host.close();
+  kit.notificationManager = originalManager;
+  console.log('Harmony outage completion, muted recovery and brief outage passed');
+
+  // A stop must also retire a notification whose publish is still in flight.
+  const posted = new Map([[1702, 'scene'], [9000, 'live view']]);
+  const cancelled = [];
+  const manager = kit.notificationManager;
+  kit.enabled = () => true;
+  for (const delayed of [false, true]) {
+    let finishPublish;
+    kit.notificationManager = { ...manager,
+      async publish(request) {
+        if (delayed) await new Promise(resolve => { finishPublish = resolve; });
+        posted.set(request.id, request.content.normal.text);
+      },
+      async cancel(id) { cancelled.push(id); posted.delete(id); }
+    };
+    host = await open();
+    await host.start();
+    receipt = current;
+    sample(1100, 0, 0);
+    tick(1000);
+    sample(1200, 0, 0, { phase: 'waiting_network' });
+    await flushAlerts();
+    if (!delayed) assert.equal(posted.get(1701), '意外断线，正在重连');
+    const stale = query;
+    await host.stop();
+    if (delayed) finishPublish();
+    answer(stale);
+    await flushAlerts();
+    assert.equal(view.title, '未连接');
+    assert.deepEqual([...posted.keys()], [1702, 9000], 'stop clears only the outage alert');
+    host.close();
+  }
+  assert.deepEqual(cancelled, [1701, 1701]);
+  kit.enabled = readOption;
+  kit.notificationManager = manager;
+  console.log('Harmony manual stop clears published and delayed reconnect alerts');
 
   const scene = fs.readFileSync('harmony/app/entry/src/main/ets/vpn/ScenarioSession.ets', 'utf8');
   let attempts = 0, commits = 0, fail = true;
@@ -545,6 +719,18 @@ async function open() {
   kit.default.recover = async () => status();
   await waiting.reconcile('retry');
   assert.equal(confirmations, 1);
+  const snapshots = [];
+  waiting.bus = { send(_, raw) { snapshots.push(JSON.parse(raw)); } };
+  const readSnapshot = async () => {
+    await waiting.answer(JSON.stringify({ generation: 'active', request: 'read' }));
+    return snapshots.pop().outages;
+  };
+  assert.equal(await readSnapshot(), 0, 'startup retries are not outages');
+  for (const phase of ['waiting_network', 'backoff', 'backoff', 'connected']) {
+    kit.default.recover = async () => JSON.stringify({ ...JSON.parse(status()), state: { phase, epoch } });
+    await waiting.reconcile('retry');
+  }
+  assert.equal(await readSnapshot(), 1, 'one outage retained across retries and recovery');
   clearTimeout(watchdog);
   console.log('Harmony failure redaction and readiness receipt passed');
 })().catch(err => { console.error(err); process.exitCode = 1; });
@@ -578,6 +764,17 @@ function testSettings() {
     }
     const prefs = loadModule('ConnectionSettings', { fileIo, ...settings });
     assert.equal(prefs.enabled(dir, prefs.Option.OnDrop), true);
+    for (const key of [prefs.Option.NotifyDrop, prefs.Option.NotifyScene]) {
+      assert.equal(prefs.enabled(dir, key), false, 'new installations start with alerts off');
+      prefs.setOption(dir, key, true);
+      assert.equal(loadModule('ConnectionSettings', {fileIo}).enabled(dir, key), true);
+      prefs.setOption(dir, key, false);
+    }
+    const dataUse = loadModule('DataUse', {});
+    for (const [english, statement] of [[false, '通知默认关闭，在本机产生。'],
+      [true, 'Notifications are off by default and created on the device.']]) {
+      assert.ok(dataUse.dataUseSections(english).some(section => section.points.includes(statement)));
+    }
     prefs.setOption(dir, prefs.Option.OnNetwork, false);
     prefs.setOption(dir, prefs.Option.OnOpen, true);
     assert.equal(prefs.takeColdLaunch(dir), true);

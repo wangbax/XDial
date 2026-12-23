@@ -22,6 +22,14 @@ export function dataUseSections(en: boolean): NoticeSection[] {
       ]
     },
     {
+      title: t('连接通知', 'Connection alerts'),
+      points: [
+        t('通知默认关闭，在本机产生。', 'Notifications are off by default and created on the device.'),
+        t('断线、重连和场景切换通知仅显示状态，不包含账号、场景名或出口地址。',
+          'Connection and scenario alerts show only status, without account names, scenario names or exit addresses.')
+      ]
+    },
+    {
       title: t('流量去向', 'Where your traffic goes'),
       points: [
         t('网络流量按你的配置直接发往目标网站，或发往所选线路的服务器。',
