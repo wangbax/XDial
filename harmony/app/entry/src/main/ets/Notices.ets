@@ -24,18 +24,20 @@ function updateDrop(action: () => Promise<void>): void {
   dropUpdates = dropUpdates.then(action).catch((): void => {});
 }
 
+enum DropNotice { None, Reconnecting, Disconnected }
+
 // One observer in the UI process. Only reconciled replies and confirmed
 // process exits reach it. No profile data is passed to NotificationKit.
 export class SessionNotices {
   private active: boolean = false;
-  private interrupted: boolean = false;
+  private drop: DropNotice = DropNotice.None;
   private outages: number = 0;
   private selected: number = 0;
   private redialTarget: number = 0;
 
   reset(target: number = 0): void {
     this.active = false;
-    this.interrupted = false;
+    this.drop = DropNotice.None;
     this.selected = 0;
     this.redialTarget = target;
   }
@@ -46,27 +48,32 @@ export class SessionNotices {
     updateDrop(() => notificationManager.cancel(DROP_ID));
   }
 
-  lost(dir: string, recovering: boolean): void {
+  lost(dir: string, retryNow: boolean, mayRecover: boolean = retryNow): void {
     if (this.active) {
       this.active = false;
-      this.interrupted = enabled(dir, Option.NotifyDrop);
-      if (this.interrupted) {
-        this.post(dir, Option.NotifyDrop, recovering ? '意外断线，正在重连' : '连接已中断',
-          recovering ? 'Connection lost. Reconnecting…' : 'Connection lost');
+      if (enabled(dir, Option.NotifyDrop)) {
+        this.drop = retryNow ? DropNotice.Reconnecting : DropNotice.Disconnected;
+        this.post(dir, Option.NotifyDrop, retryNow ? '意外断线，正在重连' : '连接已中断',
+          retryNow ? 'Connection lost. Reconnecting…' : 'Connection lost');
       }
-    } else if (!recovering && this.interrupted) {
+    } else if (!retryNow) {
       this.finishDrop(dir, false);
     }
-    if (!recovering) this.reset();
+    // Foreground recovery can still replace a disconnected notice after a background exit.
+    if (!mayRecover) this.reset();
   }
 
   private finishDrop(dir: string, recovered: boolean): void {
+    if (this.drop === DropNotice.None) return;
     if (!enabled(dir, Option.NotifyDrop)) {
       updateDrop(() => notificationManager.cancel(DROP_ID));
+      this.drop = DropNotice.None;
     } else if (recovered) {
       this.post(dir, Option.NotifyDrop, '已重连', 'Reconnected');
-    } else {
+      this.drop = DropNotice.None;
+    } else if (this.drop === DropNotice.Reconnecting) {
       this.post(dir, Option.NotifyDrop, '连接已中断', 'Connection lost');
+      this.drop = DropNotice.Disconnected;
     }
   }
 
@@ -74,8 +81,7 @@ export class SessionNotices {
     // The first accepted snapshot establishes a baseline after UI recreation.
     if (this.active && outages > this.outages) this.lost(dir, true);
     this.outages = outages;
-    if (this.interrupted) this.finishDrop(dir, true);
-    this.interrupted = false;
+    this.finishDrop(dir, true);
     this.active = true;
     if (!selected) return;
     if ((this.selected > 0 && this.selected !== selected) || this.redialTarget === selected) {

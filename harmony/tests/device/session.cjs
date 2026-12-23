@@ -432,6 +432,58 @@ async function open() {
     async publish(request) { dropEvents.push([request.id, request.content.normal.text]); },
     async cancel(id) { dropEvents.push([id, 'cancel']); }
   };
+  for (const outcome of ['connected', 'waiting', 'muted', 'failed', 'timeout', 'stop']) {
+    notify = true;
+    host = await open();
+    await host.start();
+    receipt = current;
+    sample(1100, 0, 0);
+    const before = starts;
+    host.hide();
+    if (outcome === 'waiting' || outcome === 'muted') {
+      sample(1200, 0, 0, { phase: 'waiting_network' });
+      await flushAlerts();
+      assert.deepEqual(dropEvents.splice(0), [[1701, '意外断线，正在重连']]);
+      notify = outcome !== 'muted';
+      await tick(10000);
+    }
+    await tick(2000);
+    await flushAlerts();
+    assert.equal(starts, before);
+    assert.equal(timers.size, 0);
+    assert.deepEqual(dropEvents.splice(0), [[1701, notify ? '连接已中断' : 'cancel']]);
+    if (outcome === 'failed') kit.vpnExtension.startVpnExtensionAbility = async () => { throw Error('denied'); };
+    let resume;
+    if (outcome === 'timeout') kit.vpnExtension.startVpnExtensionAbility = () => new Promise(r => { resume = r; });
+    host.show();
+    if (outcome === 'stop') {
+      await host.stop();
+    } else {
+      const recovery = tick(2000);
+      if (outcome === 'timeout') {
+        await flushAlerts();
+        await tick(45000);
+        resume();
+      }
+      await recovery;
+      if (outcome === 'failed' || outcome === 'timeout') {
+        assert.equal(view.canStart, true);
+        kit.vpnExtension.startVpnExtensionAbility = launch;
+        await host.start();
+      }
+      receipt = current;
+      sample(1500, 0, 0);
+    }
+    await flushAlerts();
+    const expected = outcome === 'stop' ? [[1701, 'cancel']] :
+      ['connected', 'waiting'].includes(outcome) ? [[1701, '已重连']] : [];
+    assert.deepEqual(dropEvents.splice(0), expected, outcome);
+    if (current) await host.stop();
+    await flushAlerts();
+    dropEvents.length = 0;
+    host.close();
+  }
+  console.log('Harmony deferred foreground recovery alerts passed');
   for (const recovered of [true, false]) {
     for (const muted of [true, false]) {
       notify = true;

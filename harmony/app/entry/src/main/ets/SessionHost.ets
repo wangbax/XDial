@@ -380,7 +380,7 @@ export class SessionHost {
         const recover = !this.stopping && this.intent.current() === this.generation &&
           this.intent.confirmed(this.generation) && !this.restarted && enabled(this.dir, Option.OnDrop);
         this.releaseBackground();
-        if (!this.stopping) this.notices.lost(this.dir, recover);
+        if (!this.stopping) this.notices.lost(this.dir, recover && this.visible, recover);
         // Never open a permission prompt in the background. Keep the verified
         // intent for show() to reconcile when the user returns.
         if (recover && !this.visible) {
