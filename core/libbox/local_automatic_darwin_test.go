@@ -26,8 +26,11 @@ func automaticNode(port int) string {
 }
 
 func TestLocalAutomaticOverlay(t *testing.T) {
-	for _, code := range []string{"CN", "HK", "mo"} {
-		data, err := automaticOverlay(code, automaticNode(1080))
+	for _, tc := range []struct {
+		code   string
+		office bool
+	}{{"CN", false}, {"HK", false}, {"mo", false}, {"SG", true}, {"US", true}, {"", true}} {
+		data, err := automaticOverlay(tc.code, automaticNode(1080), tc.office)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -42,19 +45,25 @@ func TestLocalAutomaticOverlay(t *testing.T) {
 			}
 		}
 	}
-	for _, code := range []string{"US", "SG", "TW", "JP"} {
-		if data, err := automaticOverlay(code, ""); err != nil || data != "" {
+	for _, code := range []string{"US", "TW", "JP", "SG", "sg"} {
+		if data, err := automaticOverlay(code, "", false); err != nil || data != "" {
 			t.Fatal("overseas scenario needs no override or SOCKS line")
 		}
 	}
+	if _, err := automaticOverlay("SG", "", true); err == nil {
+		t.Fatal("office Wi-Fi requires a MyIP line")
+	}
+	if data, err := automaticOverlay("SG", automaticNode(1080), false); err != nil || data != "" {
+		t.Fatal("a configured MyIP line must not override the overseas scenario")
+	}
 	for _, code := range []string{"CN", "XX", "T1", "", "*"} {
-		if _, err := automaticOverlay(code, ""); err == nil {
+		if _, err := automaticOverlay(code, "", false); err == nil {
 			t.Fatal("accepted missing region or MyIP")
 		}
 	}
 }
 
-// A real SOCKS server receives the Gemini hostname, while a real HTTP proxy
+// A local SOCKS server receives Gemini and Claude hostnames, while a real HTTP proxy
 // connection to the default destination is still routed by the preset.
 func TestLocalAutomaticListener(t *testing.T) {
 	dst := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
@@ -66,7 +75,7 @@ func TestLocalAutomaticListener(t *testing.T) {
 	defer listener.Close()
 	resolver := new(localProxyResolver)
 	go socks5.NewServer(socks5.WithResolver(resolver)).Serve(listener)
-	data, err := automaticOverlay("HK", automaticNode(listener.Addr().(*net.TCPAddr).Port))
+	data, err := automaticOverlay("SG", automaticNode(listener.Addr().(*net.TCPAddr).Port), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +122,8 @@ func TestLocalAutomaticListener(t *testing.T) {
 		t.Fatal(err)
 	}
 	request("generativelanguage.googleapis.com")
-	if resolver.count.Load() != 1 {
+	request("api.anthropic.com")
+	if resolver.count.Load() != 2 {
 		t.Fatal("did not forward hostname")
 	}
 	request("127.0.0.1")
@@ -124,7 +134,7 @@ func TestLocalAutomaticListener(t *testing.T) {
 		t.Fatal(err)
 	}
 	request("generativelanguage.googleapis.com")
-	if resolver.count.Load() != 2 {
+	if resolver.count.Load() != 3 {
 		t.Fatal("failed switch changed overlay")
 	}
 }
@@ -159,13 +169,14 @@ func TestLocalAutomaticBundledSwitch(t *testing.T) {
 			l.vpn = &hotReconnectTestVPNClient{}
 			defer l.Stop()
 			for i, s := range append(seed.Profile.Scenarios, seed.Profile.Scenarios[0]) {
-				code := "US"
+				code := "SG"
 				for k, id := range seed.Regions {
 					if k != "*" && id == s.ID {
 						code = k
 					}
 				}
-				overlay, err := automaticOverlay(code, automaticNode(1080))
+				office := len(s.MatchSSIDs) > 0 && len(s.Bindings) == 0
+				overlay, err := automaticOverlay(code, automaticNode(1080), office)
 				if err != nil {
 					t.Fatal(err)
 				}

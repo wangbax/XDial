@@ -62,15 +62,19 @@ func ProbeLocalRegion(dnsJSON, underlay string) (string, error) {
 
 // Rebuild from the SOCKS node, never from manual AI overrides. The absence
 // of a binding is significant: the company scenario decides that destination.
-func automaticOverlay(country, nodeJSON string) (string, error) {
-	code, err := validateCountryCode(country)
-	if err != nil {
-		return "", tunNetwork
-	}
-	switch code {
-	case "CN", "HK", "MO":
-	default:
-		return "", nil
+func automaticOverlay(country, nodeJSON string, office bool) (string, error) {
+	// A matched office Wi-Fi is enough even when the direct region probe
+	// fails. A Singapore exit alone never identifies the office.
+	if !office {
+		code, err := validateCountryCode(country)
+		if err != nil {
+			return "", tunNetwork
+		}
+		switch code {
+		case "CN", "HK", "MO":
+		default:
+			return "", nil
+		}
 	}
 	var node config.Line
 	if json.Unmarshal([]byte(nodeJSON), &node) != nil {
@@ -109,8 +113,8 @@ func bindLocalVPN(fd int) error {
 	return bindSocketToInterface(fd, iface.Index)
 }
 
-func StartAutomaticTUN(directory, scene, dnsJSON, country, nodeJSON, username, password, underlay string, port int) (*LocalTunnel, error) {
-	overlay, err := automaticOverlay(country, nodeJSON)
+func StartAutomaticTUN(directory, scene, dnsJSON, country, nodeJSON, username, password, underlay string, port int, office bool) (*LocalTunnel, error) {
+	overlay, err := automaticOverlay(country, nodeJSON, office)
 	if err != nil {
 		return nil, err
 	}
@@ -120,8 +124,8 @@ func StartAutomaticTUN(directory, scene, dnsJSON, country, nodeJSON, username, p
 	return startLocalTUN(directory, scene, dnsJSON, overlay, username, password, port, false, underlay)
 }
 
-func StartAutomaticProxy(directory, scene, dnsJSON, country, nodeJSON, username, password string, port int) (*Libbox, error) {
-	overlay, err := automaticOverlay(country, nodeJSON)
+func StartAutomaticProxy(directory, scene, dnsJSON, country, nodeJSON, username, password string, port int, office bool) (*Libbox, error) {
+	overlay, err := automaticOverlay(country, nodeJSON, office)
 	if err != nil {
 		return nil, err
 	}
@@ -198,8 +202,8 @@ func (l *Libbox) startLocalAutomatic(raw []byte, vpn *config.Line, username, pas
 
 // The host rechecks the network and the survey ticket before committing.
 // A stale or failed candidate never owns a listener or changes the utun.
-func (l *Libbox) PrepareLocalScenario(directory, scene, dnsJSON, country, nodeJSON, username, password, underlay string, port int, tunnel bool) error {
-	overlay, err := automaticOverlay(country, nodeJSON)
+func (l *Libbox) PrepareLocalScenario(directory, scene, dnsJSON, country, nodeJSON, username, password, underlay string, port int, tunnel, office bool) error {
+	overlay, err := automaticOverlay(country, nodeJSON, office)
 	if err != nil {
 		return err
 	}

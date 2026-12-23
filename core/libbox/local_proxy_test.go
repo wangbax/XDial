@@ -22,7 +22,7 @@ import (
 type localProxyResolver struct{ count atomic.Int32 }
 
 func (r *localProxyResolver) Resolve(ctx context.Context, name string) (context.Context, net.IP, error) {
-	if name != "generativelanguage.googleapis.com" {
+	if name != "generativelanguage.googleapis.com" && name != "api.anthropic.com" {
 		return ctx, nil, fmt.Errorf("unexpected proxy destination")
 	}
 	r.count.Add(1)

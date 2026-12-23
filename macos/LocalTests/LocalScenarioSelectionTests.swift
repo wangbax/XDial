@@ -21,12 +21,33 @@ struct LocalScenarioSelectionTests {
         }
         for code in ["SG", "JP", "US", "TW"] {
             precondition(pick(code)?.scenarioID == "other" && pick(code)?.usesMyIP == false)
-            precondition(pick(code, "office")?.usesMyIP == false)
+            precondition(pick(code, "office")?.usesMyIP == true)
+            precondition(pick(code, "office")?.office == true)
         }
         for code in [nil, "T1", "XX", "?", ""] as [String?] {
-            precondition(pick(code) == nil && pick(code, "office") == nil)
+            precondition(pick(code) == nil)
+            precondition(pick(code, "office")?.usesMyIP == true && pick(code, "office")?.region == "")
         }
-        precondition(pick("SG", "office")!.needsReload(from: pick("CN", "office")!))
+        let office = pick("SG", "office")!
+        let abroad = pick("sg")!
+        precondition(office.region == "SG" && office.scenarioID == "office" && office.usesMyIP)
+        precondition(abroad.scenarioID == "other" && !abroad.usesMyIP && !abroad.office)
+        precondition(office.needsReload(from: abroad) && abroad.needsReload(from: office))
+        precondition(!office.needsReload(from: pick("CN", "office")!))
+        precondition(!office.needsReload(from: pick(nil, "office")!))
+        let extra = ScenarioNetworkIdentity.key(path: nil, ssid: "Extra")
+        let rules = scenes + [
+            CompanyScenario(id: "guest", name: "Guest", vpn: true, preferred: false, rules: 2, ssids: ["Guest"])
+        ]
+        func match(_ ssid: String?, _ keys: Set<String> = []) -> String? {
+            LocalNetwork.wifiScenario(ssid: ssid, scenarios: rules, officeKeys: keys)
+        }
+        precondition(match("Example") == "office" && match(" Example ") == "office")
+        precondition(match("Extra") == nil && match("Extra", [extra]) == "office")
+        precondition(match("Guest", [ScenarioNetworkIdentity.key(path: nil, ssid: "Guest")]) == "guest")
+        precondition(match("Away", [extra]) == nil && match(nil, [extra]) == nil)
+        let guest = LocalNetwork(interface: "en0", dns: "[]", identity: "guest", wifiScenario: "guest")
+        precondition(LocalSelection.choose(network: guest, region: "SG", scenarios: rules)?.usesMyIP == false)
         precondition(!pick("HK")!.needsReload(from: pick("MO")!))
         precondition(pick("SG", path: "new")!.needsReload(from: pick("SG")!))
         precondition(!pick("SG")!.needsReload(from: pick("JP")!))

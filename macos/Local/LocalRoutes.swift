@@ -131,7 +131,7 @@ struct LocalRoutes: View {
     @ViewBuilder private var automaticHeader: some View {
         if let selection = model.selection, let scenario = model.currentScenario {
             HStack(spacing: 11) {
-                Image(systemName: "arrow.triangle.branch").font(.system(size: 16))
+                Image(systemName: selection.office ? "building.2" : "arrow.triangle.branch").font(.system(size: 16))
                     .foregroundStyle(XDialPalette.accent).frame(width: 32, height: 32)
                     .background(XDialPalette.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
                 VStack(alignment: .leading, spacing: 4) {
@@ -141,7 +141,7 @@ struct LocalRoutes: View {
                             .foregroundStyle(XDialPalette.textSecondary)
                     }
                     Text(selection.usesMyIP ? "Gemini 和 Claude 走 MyIP，其他请求按场景分流。" :
-                            "当前所有请求按场景分流。中国大陆、香港和澳门的 Gemini 和 Claude 自动走 MyIP。")
+                            "当前请求均按场景分流。公司 Wi-Fi 或中国大陆、港澳出口下，Gemini 和 Claude 走 MyIP。")
                         .font(.callout).foregroundStyle(XDialPalette.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

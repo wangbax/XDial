@@ -105,7 +105,8 @@ struct LocalInspector: View {
     private var automaticStatus: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Image(systemName: model.selection?.network.wifiScenario == nil ? "globe.asia.australia" : "wifi")
+                Image(systemName: model.selection?.office == true ? "building.2" :
+                    (model.selection?.network.wifiScenario == nil ? "globe.asia.australia" : "wifi"))
                     .foregroundStyle(XDialPalette.accent)
                 Text(model.selection == nil ? "自动选场景" : model.currentScenario?.name ?? "自动选场景")
                     .fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
@@ -122,10 +123,25 @@ struct LocalInspector: View {
                 Button("登录公司 VPN") { model.showVPNLogin = true }.buttonStyle(.link)
             }
             if model.hasWiFiRules && (model.wifiAccess == .permissionRequired || model.wifiAccess == .denied) {
-                Button("允许读取 Wi-Fi 名称以优先匹配场景") { model.requestWiFiAccess() }
-                    .buttonStyle(.link).font(.caption)
+                Button {
+                    model.requestWiFiAccess()
+                } label: {
+                    Label("开启 Wi-Fi 自动识别", systemImage: "wifi")
+                        .font(.system(size: 12, weight: .medium)).foregroundStyle(XDialPalette.accent)
+                }.buttonStyle(.plain).accessibilityLabel("开启 Wi-Fi 自动识别")
+                Text("macOS 需要位置权限才能读取 Wi-Fi 名称。").font(.caption)
+                    .foregroundStyle(XDialPalette.textSecondary)
             } else if model.hasWiFiRules && model.wifiAccess == .unavailable {
                 Text("Wi-Fi 名称不可用，按出口地区选择").font(.caption)
+            } else if let key = model.editableOfficeKey {
+                let saved = model.isOfficeKey(key)
+                Button {
+                    model.setOfficeWiFi(key, enabled: !saved)
+                } label: {
+                    Text(saved ? "取消当前 Wi-Fi 的公司标记" : "将当前 Wi-Fi 设为公司网络")
+                        .foregroundStyle(XDialPalette.accent)
+                }.buttonStyle(.plain).disabled(model.connecting)
+                    .help("仅在本机记住此 Wi-Fi，之后自动切换公司场景。")
             }
         }
         .padding(.horizontal, 10).padding(.bottom, 9).padding(.top, 3)

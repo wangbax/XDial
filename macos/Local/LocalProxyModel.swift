@@ -37,7 +37,8 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     private var surveyDue = Date.distantPast
     private var lastNetwork: LocalNetwork?
     private var switchGuard = ScenarioAutoSwitchGuard()
-    private var ssid: String?
+    @Published private var ssid: String?
+    @Published private var officeKeys = Set(UserDefaults.standard.stringArray(forKey: "officeWiFiKeys") ?? [])
     private lazy var wifi = WiFiSSIDMonitor(onSettling: { [weak self] in
         self?.surveyDue = Date().addingTimeInterval(2)
     }, onUpdate: { [weak self] ssid, access, _, _ in
@@ -275,11 +276,11 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
                 if let automatic {
                     if useTUN {
                         let session = LibboxStartAutomaticTUN(path, scene, dns, automatic.region, profileJSON,
-                                                             username, password, automatic.network.interface, port, &error)
+                                                             username, password, automatic.network.interface, port, automatic.office, &error)
                         return (session?.engine(), session, error?.localizedDescription)
                     }
                     let box = LibboxStartAutomaticProxy(path, scene, dns, automatic.region, profileJSON,
-                                                        username, password, port, &error)
+                                                        username, password, port, automatic.office, &error)
                     return (box, nil, nil)
                 }
                 if useTUN {
@@ -418,7 +419,7 @@ extension LocalProxyModel {
     }
 
     private func readNetwork() -> LocalNetwork? {
-        LocalNetwork.current(ssid: ssid, scenarios: scenarios)
+        LocalNetwork.current(ssid: ssid, scenarios: scenarios, officeKeys: officeKeys)
     }
 
     var loginScenario: CompanyScenario? {
@@ -427,6 +428,25 @@ extension LocalProxyModel {
     }
 
     var hasWiFiRules: Bool { scenarios.contains { !($0.ssids ?? []).isEmpty } }
+
+    // An extra office Wi-Fi can be recorded once, without persisting its name
+    // or changing the priority of any bundled Wi-Fi rule.
+    var editableOfficeKey: String? {
+        guard wifiAccess == .ready, let ssid, !ssid.isEmpty, scenarios.filter(\.isOffice).count == 1,
+              LocalNetwork.wifiScenario(ssid: ssid, scenarios: scenarios, officeKeys: []) == nil,
+              let key = lastNetwork?.wifiKey, key == ScenarioNetworkIdentity.key(path: nil, ssid: ssid)
+        else { return nil }
+        return key
+    }
+
+    func isOfficeKey(_ key: String) -> Bool { officeKeys.contains(key) }
+
+    func setOfficeWiFi(_ key: String, enabled: Bool) {
+        guard mode == .automatic, !connecting, key == editableOfficeKey, lastNetwork == readNetwork() else { return }
+        if enabled { officeKeys.insert(key) } else { officeKeys.remove(key) }
+        UserDefaults.standard.set(officeKeys.sorted(), forKey: "officeWiFiKeys")
+        requestSurvey()
+    }
 
     func requestWiFiAccess() {
         if wifi.requestAuthorizationAndRefresh() == .openSystemSettings,
@@ -446,10 +466,10 @@ extension LocalProxyModel {
         pendingLogin = nil
         lastNetwork = nil
         switchGuard = ScenarioAutoSwitchGuard()
+        if hasWiFiRules { wifi.stop() }
         ssid = nil
         surveyStatus = ""
         guard mode == .automatic else {
-            if hasWiFiRules { wifi.stop() }
             return
         }
         if hasWiFiRules { wifi.start() }
@@ -528,7 +548,7 @@ extension LocalProxyModel {
             do {
                 try engine.prepareLocalScenario(path, scene: target.scenarioID, dnsJSON: network.dns,
                     country: target.region, nodeJSON: node, username: login?.user ?? "",
-                    password: login?.password ?? "", underlay: network.interface, port: port, tunnel: tunnelMode)
+                    password: login?.password ?? "", underlay: network.interface, port: port, tunnel: tunnelMode, office: target.office)
                 return true
             } catch { return false }
         }.value
