@@ -25,6 +25,8 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     @Published var message: String?
     @Published var portText = UserDefaults.standard.string(forKey: "listenPort") ?? "5181"
 
+    @Published var useTUN = false
+    private var tunnel: LibboxLocalTunnel?
     @Published var mode: AccessMode = .ai
     @Published var includeAI = true
     @Published private(set) var scenarios: [CompanyScenario] = []
@@ -39,6 +41,10 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     private var ownedServices = Set<String>()
     var linked: Bool { !linkedServices.isEmpty }
     var proxySummary: String {
+        if useTUN {
+            if let tunnel { return "TUN · \(tunnel.interfaceName()) · 临时路由和 DNS 已启用" }
+            return connecting ? "请在 macOS 中授权，随后会检查网卡收发、外网和 DNS。" : "需要管理员授权。网络检查失败时自动撤销接管。"
+        }
         if applyingProxy { return "正在更新系统代理…" }
         if running && systemProxyActive {
             return linked ? "系统代理已接入，停止或正常退出时自动关闭。" : "系统代理已指向此端口，尚未启用启停联动。"
@@ -60,6 +66,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     }
     var actionTitle: String {
         if connecting { return "正在连接…" }
+        if useTUN { return running ? "停止 TUN" : (requiresVPN ? "连接 VPN 和 TUN" : "启动 TUN") }
         if running { return requiresVPN ? "断开 VPN" : "停止代理" }
         return requiresVPN ? "连接公司 VPN" : "启动代理"
     }
@@ -203,7 +210,8 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
             return
         }
         let mode = mode, path = companyPath, scene = scenarioID, vpn = requiresVPN
-        let dns = mode == .company ? systemDNS() : ""
+        let useTUN = useTUN
+        let dns = mode == .company || useTUN ? systemDNS() : ""
         guard let dns else {
             message = "未获取到系统 DNS，请检查网络后重试。"
             return
@@ -222,35 +230,45 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
         connecting = true
         stateChanged?()
         Task { [self] in
-            let started = await Task.detached(priority: .userInitiated) { () -> LibboxLibbox? in
+            let (started, session, failure) = await Task.detached(priority: .userInitiated) {
+                () -> (LibboxLibbox?, LibboxLocalTunnel?, String?) in
                 var error: NSError?
-                switch mode {
-                case .ai: return LibboxStartLocalProxy(profileJSON, port, &error)
-                case .myIP: return LibboxStartMyIPProxy(profileJSON, port, &error)
-                case .company:
-                    return LibboxStartCompanyProxy(path, scene, dns, profileJSON, username, password, port, &error)
+                if useTUN {
+                    let session = LibboxStartLocalTUN(mode == .company ? path : "", scene, dns,
+                                                       profileJSON, username, password, port, mode == .myIP, &error)
+                    return (session?.engine(), session, error?.localizedDescription)
                 }
+                let box: LibboxLibbox?
+                switch mode {
+                case .ai: box = LibboxStartLocalProxy(profileJSON, port, &error)
+                case .myIP: box = LibboxStartMyIPProxy(profileJSON, port, &error)
+                case .company:
+                    box = LibboxStartCompanyProxy(path, scene, dns, profileJSON, username, password, port, &error)
+                }
+                return (box, nil, nil)
             }.value
             connecting = false
             defer { stateChanged?() }
             guard let started else {
+                if useTUN { message = failure ?? "TUN 启动失败，请检查授权与网络设置。"; return }
                 message = vpn ? "公司 VPN 连接失败，请检查账号、网络和本机端口。" : "启动失败，请检查端口、线路和场景设置。"
                 return
             }
+            tunnel = session
             engine = started
             vpnReady = vpn && started.companyVPNReady()
             diagnosticTransaction = UUID().uuidString
             portText = String(port)
             UserDefaults.standard.set(portText, forKey: "listenPort")
-            if linked { setProxyLink(true) }
+            if linked && !useTUN { setProxyLink(true) }
             systemProxyActive = LocalSystemProxy.active(port: port)
             monitor = Task { [weak self] in
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(2)) } catch { return }
                     guard let self, let engine = self.engine else { return }
-                    if !engine.isRunning() {
+                    if !engine.isRunning() || self.tunnel?.healthy() == false {
                         self.stop()
-                        self.message = "连接已中断，请重新启动。"
+                        self.message = self.useTUN ? "TUN 连接或 DNS 检查失败，已停止接管。可切回系统代理。" : "连接已中断，请重新启动。"
                         return
                     }
                     if vpn { self.vpnReady = engine.companyVPNReady() }
@@ -262,7 +280,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     }
 
     func setProxyLink(_ enable: Bool) {
-        guard !applyingProxy, let port = Int(portText), running || !enable else { return }
+        guard !useTUN, !applyingProxy, let port = Int(portText), running || !enable else { return }
         if enable {
             guard applyProxy(true, port: port) else { return }
             if !linked { linkedServices = ownedServices }
@@ -304,11 +322,12 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
         monitor = nil
         vpnReady = false
         do {
-            try engine.stop()
+            if let tunnel { try tunnel.stop() } else { try engine.stop() }
             message = nil
         } catch {
             message = "停止时遇到错误，请退出并重新打开。"
         }
+        self.tunnel = nil
         self.engine = nil
         diagnosticTransaction = nil
         stateChanged?()
@@ -323,7 +342,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     func allowDiagnosticsProbe() -> Bool { true }
     func diagnosticLineName(_ id: String) -> String? { profile.lines.first { $0.id == id }?.name }
     func diagnosticRuleName(_ entry: ProviderConnectionEntry) -> String? {
-        guard usesAI, let bindings = scene?.bindings, bindings.indices.contains(entry.rule - 1) else { return nil }
+        guard !useTUN, usesAI, let bindings = scene?.bindings, bindings.indices.contains(entry.rule - 1) else { return nil }
         return profile.ruleSets.first { $0.id == bindings[entry.rule - 1].ruleSetID }?.name
     }
 

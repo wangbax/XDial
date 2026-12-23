@@ -36,6 +36,25 @@ struct LocalProxyView: View {
                 .disabled(model.applyingProxy || (!model.running && !model.canStart))
             }
 
+            HStack(spacing: 12) {
+                Text("接管方式").fontWeight(.medium)
+                LocalSegments(title: "接管方式", selection: $model.useTUN,
+                              choices: [(false, model.linked ? "系统代理" : "本机代理"), (true, "TUN 模式")],
+                              prominent: true)
+                    .frame(width: 226)
+                    .disabled(model.locked)
+                Spacer()
+                if model.useTUN {
+                    Label("TCP · UDP · DNS", systemImage: "network")
+                        .font(.callout).foregroundStyle(XDialPalette.textSecondary)
+                } else {
+                    Toggle("系统代理联动", isOn: Binding(get: { model.linked }, set: model.setProxyLink))
+                        .toggleStyle(.switch).controlSize(.small)
+                        .disabled(model.applyingProxy || model.connecting || (!model.running && !model.linked))
+                        .help("启动后可联动已经指向本机地址的 HTTP、HTTPS 和 SOCKS 代理。关闭联动后可更改端口。")
+                }
+            }
+
             HStack {
                 Text("本机地址").foregroundStyle(XDialPalette.textSecondary)
                 HStack(spacing: 0) {
@@ -49,10 +68,6 @@ struct LocalProxyView: View {
                 .monospaced().fontWeight(.semibold).foregroundStyle(XDialPalette.accent)
                 .textSelection(.enabled)
                 Spacer()
-                Toggle("系统代理联动", isOn: Binding(get: { model.linked }, set: model.setProxyLink))
-                    .toggleStyle(.switch).controlSize(.small)
-                    .disabled(model.applyingProxy || model.connecting || (!model.running && !model.linked))
-                    .help("启动后可联动已经指向本机地址的 HTTP、HTTPS 和 SOCKS 代理。关闭联动后可更改端口。")
                 Button("复制 SOCKS5h") { model.copyAddress("socks5h") }
                 Button("复制 HTTP") { model.copyAddress("http") }
             }
@@ -76,7 +91,7 @@ struct LocalProxyView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             Rectangle().fill(XDialPalette.divider).frame(height: 1)
-            Text("HTTP 和 HTTPS 均可用 HTTP 代理地址。使用 SOCKS5 时请启用代理端 DNS，确保能按域名分流。")
+            Text(model.useTUN ? "已配置的系统代理联动在 TUN 模式下暂停。本机端口仍可用，已有更具体的网络路由优先。" : "HTTP 和 HTTPS 均可用 HTTP 代理地址。使用 SOCKS5 时请启用代理端 DNS，确保能按域名分流。")
                 .font(.caption).foregroundStyle(XDialPalette.textSecondary)
         }
         .padding(20)
@@ -86,6 +101,7 @@ struct LocalProxyView: View {
         .tint(XDialPalette.accent)
         .sheet(isPresented: $adding) { ManualNode(model: model) }
         .sheet(isPresented: $model.showVPNLogin) { VPNLogin(model: model) }
+        .onChange(of: model.useTUN) { _, _ in model.message = nil }
         .onChange(of: model.mode) { _, _ in model.message = nil }
     }
 

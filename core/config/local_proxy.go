@@ -88,27 +88,8 @@ func localProxyConfig(p *Profile, port int) (*SingBoxConfig, error) {
 // the macOS provider. The OS retains routing and the only ingress is loopback.
 // The bundle loader has already validated and classified the offline SRS files.
 func GenerateLocalCompany(company, ai *Profile, port int, systemDNS []string) ([]byte, error) {
-	if port < 1024 || port > 65535 || company == nil || company.ActiveScenario() == nil || len(systemDNS) == 0 {
-		return nil, errors.New("invalid company scenario or system DNS")
-	}
-	scene := company.ActiveScenario()
-	if len(scene.MatchOrder) != 0 || len(company.Subscriptions) != 0 {
-		return nil, errors.New("unsupported company routing")
-	}
-	for _, l := range company.Lines {
-		if !l.Enabled || (l.Type != LineTypeVPN && l.Type != LineTypeDirect) || len(l.NativeOptions) > 0 {
-			return nil, errors.New("unsupported company line")
-		}
-	}
-	for _, b := range scene.Bindings {
-		r := company.FindRuleSet(b.RuleSetID)
-		if r == nil || !r.Enabled || company.FindLine(b.LineID) == nil || (r.Type != RuleSetTypeManual &&
-			!(r.Type == RuleSetTypeURL && strings.HasPrefix(r.URL, "file://") && r.RuntimeMatchKind != RuleSetMatchUnknown)) {
-			return nil, errors.New("company rule unavailable")
-		}
-	}
-	if company.FindLine(scene.DefaultLineID) == nil {
-		return nil, errors.New("company default line unavailable")
+	if err := validateLocalCompany(company, port, systemDNS); err != nil {
+		return nil, err
 	}
 	raw, err := generateSingBox(company, 0, "", PlatformTransparentProxy, "", nil, systemDNS, "", &transparentProxyIngress{nativeFlow: true})
 	if err != nil {
@@ -140,4 +121,30 @@ func GenerateLocalCompany(company, ai *Profile, port int, systemDNS []string) ([
 		cfg.Outbounds = append(cfg.Outbounds, overlay.Outbounds[1])
 	}
 	return json.Marshal(cfg)
+}
+
+func validateLocalCompany(company *Profile, port int, systemDNS []string) error {
+	if port < 1024 || port > 65535 || company == nil || company.ActiveScenario() == nil || len(systemDNS) == 0 {
+		return errors.New("invalid company scenario or system DNS")
+	}
+	scene := company.ActiveScenario()
+	if len(scene.MatchOrder) != 0 || len(company.Subscriptions) != 0 {
+		return errors.New("unsupported company routing")
+	}
+	for _, l := range company.Lines {
+		if !l.Enabled || (l.Type != LineTypeVPN && l.Type != LineTypeDirect) || len(l.NativeOptions) > 0 {
+			return errors.New("unsupported company line")
+		}
+	}
+	for _, b := range scene.Bindings {
+		r := company.FindRuleSet(b.RuleSetID)
+		if r == nil || !r.Enabled || company.FindLine(b.LineID) == nil || (r.Type != RuleSetTypeManual &&
+			!(r.Type == RuleSetTypeURL && strings.HasPrefix(r.URL, "file://") && r.RuntimeMatchKind != RuleSetMatchUnknown)) {
+			return errors.New("company rule unavailable")
+		}
+	}
+	if company.FindLine(scene.DefaultLineID) == nil {
+		return errors.New("company default line unavailable")
+	}
+	return nil
 }

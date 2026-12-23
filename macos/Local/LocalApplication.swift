@@ -46,7 +46,7 @@ final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         }
         image.isTemplate = true
         item.button?.image = image
-        item.button?.toolTip = running ? "XDial · \(model.address)" : "XDial"
+        item.button?.toolTip = running ? "XDial · \(model.useTUN ? "TUN · " : "")\(model.address)" : "XDial"
         let menu = NSMenu()
         menu.addItem(withTitle: "显示 XDial 控制面板", action: #selector(showWindow), keyEquivalent: "")
         menu.addItem(.separator())
@@ -63,7 +63,7 @@ final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
 
     @objc private func showWindow() {
         if window == nil {
-            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 770, height: 704),
+            let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 770, height: 740),
                                  styleMask: [.titled, .closable, .resizable, .miniaturizable],
                                  backing: .buffered, defer: false)
             panel.title = "XDial"
@@ -99,7 +99,7 @@ final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
 
     @objc private func toggle() {
         if model.running { model.stop() } else { model.start() }
-        if model.message != nil || model.showVPNLogin || (!model.locked && !model.canStart) { showWindow() }
+        if model.useTUN || model.message != nil || model.showVPNLogin || (!model.locked && !model.canStart) { showWindow() }
     }
     @objc private func copySOCKS() { model.copyAddress("socks5h") }
     @objc private func copyHTTP() { model.copyAddress("http") }

@@ -31,6 +31,13 @@ xcrun swiftc -D XDIAL_LOCAL macos/Sources/XDial/{XDialBrandPalette,AppIcon,Rotar
 "$icons/generate" "$icons/AppIcon.iconset"
 iconutil -c icns "$icons/AppIcon.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 
+# Session-only helper, no setuid bit or privileged installation.
+mkdir -p "$app/Contents/Helpers"
+xcrun clang -O2 -Wall -Wextra -Werror -mmacosx-version-min=15.0 \
+    macos/LocalTun/main.c -framework SystemConfiguration -framework CoreFoundation \
+    -o "$app/Contents/Helpers/XDialTun"
+codesign --force --sign - --timestamp=none "$app/Contents/Helpers/XDialTun"
+
 # The menu-bar host stays alive when the dashboard's Dock icon goes away.
 dock="$app/Contents/Helpers/XDial Settings UI.app"
 mkdir -p "$dock/Contents/MacOS" "$dock/Contents/Resources"
