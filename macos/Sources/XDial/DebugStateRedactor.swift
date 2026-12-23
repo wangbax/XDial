@@ -3,6 +3,7 @@ import Foundation
 
 enum DebugStateRedactor {
     static let secretKeys: Set<String> = [
+        "socks_username", "socks_password",
         "vpn_password", "trojan_password", "ss_password", "vmess_uuid",
         "anytls_password",
         "tailscale_auth_key", "auth_key",

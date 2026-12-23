@@ -329,17 +329,26 @@ func (t *packetFlowTracker) CloseFlow(reason tun.FlowCloseReason) {
 }
 
 func newPacketIngress(options option.Inbound, platform *xdPlatformInterface, generation *packetGeneration) (*packetIngress, error) {
-	ctx, cancel := context.WithCancel(context.Background())
 	// Inbound.MarshalJSONContext has a pointer receiver. Marshaling a value
 	// would omit the TUN options (including MTU) from the switch contract.
 	template, err := jsonext.Marshal(&options)
 	if err != nil {
-		cancel()
 		generation.close()
 		return nil, err
 	}
-	p := &packetIngress{current: generation, cancel: cancel, template: template}
-	registry := inboundRegistry()
+	p := &packetIngress{current: generation, template: template}
+	if err := p.startShell(platform, []option.Inbound{options}, inboundRegistry()); err != nil {
+		p.close()
+		return nil, err
+	}
+	return p, nil
+}
+
+// Keep host-owned listeners independent of each replaceable traffic Box.
+// Only a registry that dispatches every supplied inbound through p is valid.
+func (p *packetIngress) startShell(platform *xdPlatformInterface, inputs []option.Inbound, registry *inbound.Registry) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	p.cancel = cancel
 	inbound.Register[option.TunInboundOptions](registry, "tun", func(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, opts option.TunInboundOptions) (adapter.Inbound, error) {
 		if opts.AutoRoute || opts.AutoRedirect || len(opts.RouteAddressSet) != 0 || len(opts.RouteExcludeAddressSet) != 0 || opts.Stack != "gvisor" {
 			return nil, fmt.Errorf("stable packet ingress requires platform-owned gVisor TUN")
@@ -353,17 +362,13 @@ func newPacketIngress(options option.Inbound, platform *xdPlatformInterface, gen
 	// No network DNS transport and no user-policy fallbacks in the ingress Box.
 	config, err := jsonext.UnmarshalExtendedContext[option.Options](ctx, []byte(`{"log":{"disabled":true},"dns":{"servers":[{"type":"hosts","tag":"ingress-unused"}],"final":"ingress-unused"},"outbounds":[{"type":"direct","tag":"ingress-unused"}],"route":{"final":"ingress-unused"}}`))
 	if err == nil {
-		config.Inbounds = []option.Inbound{options}
+		config.Inbounds = inputs
 		p.box, err = box.New(box.Options{Options: config, Context: ctx})
 	}
 	if err == nil {
 		err = p.box.Start()
 	}
-	if err != nil {
-		p.close()
-		return nil, err
-	}
-	return p, nil
+	return err
 }
 
 func (p *packetIngress) disable() { p.mu.Lock(); p.disabled = true; p.mu.Unlock() }

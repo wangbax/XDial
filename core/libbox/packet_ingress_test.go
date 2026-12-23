@@ -56,8 +56,13 @@ func startPacketTestRuntimeConfig(t *testing.T, configJSON string) (*Libbox, *fa
 
 func packetDNS(t *testing.T, device *fakeGVisorTun, id uint16) string {
 	t.Helper()
+	return packetDNSFor(t, device, id, "generation.test.")
+}
+
+func packetDNSFor(t *testing.T, device *fakeGVisorTun, id uint16, host string) string {
+	t.Helper()
 	q := new(mDNS.Msg)
-	q.SetQuestion("generation.test.", mDNS.TypeA)
+	q.SetQuestion(host, mDNS.TypeA)
 	q.Id = id
 	payload, _ := q.Pack()
 	device.injectInbound(buildUDPPacket(tcpip.AddrFrom4([4]byte{198, 18, 0, 10}), tcpip.AddrFrom4([4]byte{198, 18, 0, 2}), 40000+id, 53, payload))

@@ -13,13 +13,18 @@ struct Line: Codable, Identifiable, Hashable, Sendable {
 
     var id: String
     var name: String
-    var type: String  // direct / vpn / trojan / shadowsocks / vmess / anytls / tailscale
+    var type: String  // direct / vpn / socks / trojan / shadowsocks / vmess / anytls / tailscale
     var enabled: Bool = true
     var verified: Bool = false
 
     var vpnServer: String = ""
     var vpnUsername: String = ""
     var vpnPassword: String = ""
+
+    var socksServer: String = ""
+    var socksPort: Int = 1080
+    var socksUsername: String = ""
+    var socksPassword: String = ""
 
     var trojanServer: String = ""
     var trojanPort: Int = 443
@@ -75,6 +80,10 @@ struct Line: Codable, Identifiable, Hashable, Sendable {
         case vpnServer = "vpn_server"
         case vpnUsername = "vpn_username"
         case vpnPassword = "vpn_password"
+        case socksServer = "socks_server"
+        case socksPort = "socks_port"
+        case socksUsername = "socks_username"
+        case socksPassword = "socks_password"
         case trojanServer = "trojan_server"
         case trojanPort = "trojan_port"
         case trojanPassword = "trojan_password"
@@ -103,6 +112,7 @@ struct Line: Codable, Identifiable, Hashable, Sendable {
 
     init(id: String, name: String, type: String, enabled: Bool = true, verified: Bool = false,
          vpnServer: String = "", vpnUsername: String = "", vpnPassword: String = "",
+         socksServer: String = "", socksPort: Int = 1080, socksUsername: String = "", socksPassword: String = "",
          trojanServer: String = "", trojanPort: Int = 443, trojanPassword: String = "", trojanSNI: String = "",
          ssServer: String = "", ssPort: Int = 8388, ssMethod: String = "aes-256-gcm", ssPassword: String = "",
          vmessServer: String = "", vmessPort: Int = 443, vmessUUID: String = "", vmessAltID: Int = 0,
@@ -115,6 +125,10 @@ struct Line: Codable, Identifiable, Hashable, Sendable {
          tailscaleAuthenticated: Bool = false, allowInsecure: Bool = false) {
         self.id = id; self.name = name; self.type = type; self.enabled = enabled; self.verified = verified
         self.vpnServer = vpnServer; self.vpnUsername = vpnUsername; self.vpnPassword = vpnPassword
+        self.socksServer = socksServer
+        self.socksPort = socksPort
+        self.socksUsername = socksUsername
+        self.socksPassword = socksPassword
         self.trojanServer = trojanServer; self.trojanPort = trojanPort; self.trojanPassword = trojanPassword; self.trojanSNI = trojanSNI
         self.ssServer = ssServer; self.ssPort = ssPort; self.ssMethod = ssMethod; self.ssPassword = ssPassword
         self.vmessServer = vmessServer; self.vmessPort = vmessPort; self.vmessUUID = vmessUUID; self.vmessAltID = vmessAltID
@@ -153,6 +167,10 @@ struct Line: Codable, Identifiable, Hashable, Sendable {
         vpnServer = try c.decodeIfPresent(String.self, forKey: .vpnServer) ?? ""
         vpnUsername = try c.decodeIfPresent(String.self, forKey: .vpnUsername) ?? ""
         vpnPassword = try c.decodeIfPresent(String.self, forKey: .vpnPassword) ?? ""
+        socksServer = try c.decodeIfPresent(String.self, forKey: .socksServer) ?? ""
+        socksPort = try c.decodeIfPresent(Int.self, forKey: .socksPort) ?? 1080
+        socksUsername = try c.decodeIfPresent(String.self, forKey: .socksUsername) ?? ""
+        socksPassword = try c.decodeIfPresent(String.self, forKey: .socksPassword) ?? ""
         trojanServer = try c.decodeIfPresent(String.self, forKey: .trojanServer) ?? ""
         trojanPort = try c.decodeIfPresent(Int.self, forKey: .trojanPort) ?? 443
         trojanPassword = try c.decodeIfPresent(String.self, forKey: .trojanPassword) ?? ""

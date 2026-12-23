@@ -1009,6 +1009,15 @@ final class TransparentProxyProvider: NETransparentProxyProvider, NEAppProxyUDPF
                 } catch {
                     response = .failure(transactionID: request.transactionID, code: "snapshot-unavailable")
                 }
+            case .connectionLog, .stopConnectionLog:
+                do {
+                    let entries = try runtime.connectionLog(transactionID: request.transactionID,
+                                                            enabled: request.cmd == .connectionLog)
+                    response = .success(transactionID: request.transactionID,
+                                        data: ProviderDiagnosticsData(connections: entries))
+                } catch {
+                    response = .failure(transactionID: request.transactionID, code: "snapshot-unavailable")
+                }
             case .trafficSnapshot:
                 guard let snapshot = self.traffic.snapshot(
                     transactionID: request.transactionID

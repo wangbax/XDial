@@ -3392,7 +3392,7 @@ func configureTransparentProxyEndpointBootstrap(outbounds []map[string]interface
 	for _, outbound := range outbounds {
 		outboundType, _ := outbound["type"].(string)
 		switch outboundType {
-		case "trojan", "shadowsocks", "vmess", "anytls":
+		case "socks", "trojan", "shadowsocks", "vmess", "anytls":
 		default:
 			continue
 		}
@@ -3410,6 +3410,33 @@ func configureTransparentProxyEndpointBootstrap(outbounds []map[string]interface
 	return needed
 }
 
+func validSOCKS5(line *Line) bool {
+	// SOCKS5 username/password sub-negotiation has one length byte per field.
+	if line.SOCKSPort < 1 || line.SOCKSPort > 65535 ||
+		(line.SOCKSUsername == "") != (line.SOCKSPassword == "") ||
+		len(line.SOCKSUsername) > 255 || len(line.SOCKSPassword) > 255 {
+		return false
+	}
+	host := line.SOCKSServer
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Zone() == ""
+	}
+	if len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(strings.TrimSuffix(host, "."), ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, c := range label {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func buildProxyOutbound(line *Line) map[string]interface{} {
 	return nativeOutboundWithEdits(line, buildEditableProxyOutbound(line))
 }
@@ -3418,6 +3445,21 @@ func buildEditableProxyOutbound(line *Line) map[string]interface{} {
 	switch line.Type {
 	case LineTypeSelector, LineTypeURLTest:
 		return groupOutbound(line)
+	case LineTypeSOCKS:
+		if !validSOCKS5(line) {
+			return nil
+		}
+		ob := map[string]interface{}{
+			"type": "socks", "version": "5", "tag": "proxy-" + line.ID,
+			"server": line.SOCKSServer, "server_port": line.SOCKSPort,
+		}
+		if line.SOCKSUsername != "" {
+			ob["username"], ob["password"] = line.SOCKSUsername, line.SOCKSPassword
+		}
+		if line.TFO {
+			ob["tcp_fast_open"] = true
+		}
+		return ob
 	case LineTypeTrojan:
 		if line.TrojanServer == "" || line.TrojanPort <= 0 || line.TrojanPort > 65535 || line.TrojanPassword == "" {
 			return nil

@@ -199,7 +199,7 @@ final class WiFiSSIDMonitor: NSObject, CLLocationManagerDelegate,
     /// disconnect.
     private func readCurrentLinkState() -> WiFiLinkState {
         WiFiLinkStatePolicy.state(
-            for: (CWWiFiClient.interfaceNames() ?? []).sorted().map {
+            for: (client.interfaceNames() ?? []).sorted().map {
                 Self.linkFacts(interfaceName: $0)
             }
         )

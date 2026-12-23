@@ -116,6 +116,14 @@ func clashProxyToLine(p map[string]interface{}) (config.Line, bool) {
 	}
 
 	switch typ {
+	case "socks5":
+		if getBool(p, "tls") {
+			return config.Line{}, false
+		}
+		base.Type = config.LineTypeSOCKS
+		base.SOCKSServer, base.SOCKSPort = server, port
+		base.SOCKSUsername, base.SOCKSPassword = getString(p, "username"), getString(p, "password")
+		return base, config.LineHasUsableOutbound(&base)
 	case "ss", "shadowsocks":
 		base.Type = config.LineTypeShadowsocks
 		base.SSServer = server

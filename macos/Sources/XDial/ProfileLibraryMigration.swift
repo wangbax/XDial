@@ -749,7 +749,7 @@ extension Line {
     /// Seeds never carry secrets; a value the user saved survives a seed refresh.
     /// 用户提供的账号密码字段：预置配置刷新时保留，编辑界面对用户开放。
     static let credentialFields: [WritableKeyPath<Line, String>] = [
-        \.vpnUsername, \.vpnPassword, \.trojanPassword, \.ssPassword, \.vmessUUID, \.anytlsPassword,
+        \.vpnUsername, \.vpnPassword, \.socksUsername, \.socksPassword, \.trojanPassword, \.ssPassword, \.vmessUUID, \.anytlsPassword,
     ]
 
     func keepingCredentials(of saved: Line) -> Line {
@@ -758,6 +758,10 @@ extension Line {
             if line[keyPath: field].isEmpty { line[keyPath: field] = saved[keyPath: field] }
         }
         for field in Line.credentialFields {
+            if field == \.socksUsername || field == \.socksPassword {
+                guard saved.type == type, socksServer == saved.socksServer,
+                      socksPort == saved.socksPort else { continue }
+            }
             keep(field)
         }
         return line

@@ -924,6 +924,13 @@ func lineRuntimeIdentity(
 			Password:      line.VPNPassword,
 			AllowInsecure: line.AllowInsecure,
 		}
+	case config.LineTypeSOCKS:
+		options := config.LineOutbound(line)
+		if options == nil {
+			return "", fmt.Errorf("invalid SOCKS5 line")
+		}
+		delete(options, "tag")
+		material.Configuration = options
 	case config.LineTypeTrojan:
 		material.Configuration = struct {
 			Server        string `json:"server"`

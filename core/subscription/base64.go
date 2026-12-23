@@ -53,6 +53,8 @@ func tryBase64Decode(s string) string {
 
 func uriToLine(uri string) (config.Line, bool) {
 	switch {
+	case strings.HasPrefix(uri, "socks://"), strings.HasPrefix(uri, "socks5://"):
+		return parseSOCKS(uri)
 	case strings.HasPrefix(uri, "ss://"):
 		return parseSS(uri)
 	case strings.HasPrefix(uri, "vmess://"):

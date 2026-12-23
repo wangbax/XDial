@@ -434,6 +434,22 @@ func importDocumentOutbound(raw json.RawMessage, tags map[string]string, allowIn
 		line.GroupURL = get("url")
 		line.GroupInterval = get("interval")
 		return line, nil
+	case LineTypeSOCKS:
+		if err := allowDocumentKeys(fields, "type", "tag", "server", "server_port", "username", "password", "version", "network", "tcp_fast_open"); err != nil {
+			return nil, err
+		}
+		if fields["version"] != nil && get("version") != "5" {
+			return nil, fmt.Errorf("only SOCKS5 is supported")
+		}
+		line.SOCKSServer = get("server")
+		line.SOCKSPort = integer("server_port")
+		for key, dest := range map[string]*string{"username": &line.SOCKSUsername, "password": &line.SOCKSPassword} {
+			if raw, ok := fields[key]; ok && (string(raw) == "null" || json.Unmarshal(raw, dest) != nil) {
+				return nil, fmt.Errorf("invalid SOCKS5 credentials")
+			}
+			delete(fields, key)
+		}
+		delete(fields, "version")
 	case LineTypeTrojan:
 		line.TrojanServer = get("server")
 		line.TrojanPort = integer("server_port")
@@ -514,7 +530,7 @@ func validateDocumentProfileWithEmptyGroups(profile *Profile, allowEmpty bool) e
 		}
 		seen[line.ID], lines[line.ID] = true, true
 		switch line.Type {
-		case LineTypeDirect, LineTypeVPN, LineTypeTailscale, LineTypeTrojan, LineTypeShadowsocks, LineTypeVMess, LineTypeAnyTLS:
+		case LineTypeDirect, LineTypeVPN, LineTypeTailscale, LineTypeSOCKS, LineTypeTrojan, LineTypeShadowsocks, LineTypeVMess, LineTypeAnyTLS:
 		case LineTypeSelector, LineTypeURLTest:
 			if err := validateGroupReferences(profile, line, false, allowEmpty); err != nil {
 				return err
