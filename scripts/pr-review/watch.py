@@ -152,6 +152,7 @@ def _build_snapshot_summary(
         "author_association": item["author_association"],
         "is_org_member": item.get("is_org_member"),
         "verified_colleague": item.get("verified_colleague", False),
+        "delegated_decisions": item.get("delegated_decisions", False),
         "base_ref": item["base_ref"],
         "head_sha": item["head_sha"],
         "additions": item.get("additions", 0),
@@ -184,6 +185,30 @@ def _build_snapshot_summary(
     }
 
 
+def _handoff_instructions(delegated: bool, ops_dir: Path, number: int, head_sha: str) -> tuple[str, str]:
+    """Return the (fork CI, product decision) steps for asking an admin or deciding under delegation."""
+    if delegated:
+        scan = f"python3 {ops_dir}/scripts/pr-review/scan.py"
+        return (
+            f"- `needs_maintainer_ci_approval`：先只读看完 diff。作者是已验证的同事、改动不属于手册 §4.3 的保留事项、脚本没有可疑行为时，"
+            f"直接用 `{scan} approve-fork-ci {number} {head_sha} --delegated-decision` 放行。有可疑行为或命令拒绝时才打 `review:needs-maintainer` 标签并简要说明原因。\n",
+            f"  - `product`：管理员已授权代决，按手册 §4.3 对照产品哲学自己定，不列选项、不等确认。\n"
+            f"    - 符合：`--event APPROVE --kind product --verdict pass --delegated-decision`，正文写明依据、取舍和发版前要补的验证，然后运行 `{scan} merge {number} {head_sha}`。\n"
+            f"    - 与产品哲学冲突、做法不对或关键证据不足：`--event REQUEST_CHANGES --kind product --verdict changes_requested`，写清冲突在哪条、怎样改可以接受、要补什么证据。\n"
+            f"    - 定完后在本会话用几句人话告诉管理员：谁改了什么、你怎么定的、为什么、发版前还差什么。\n"
+            f"  - 只有手册 §4.3 的保留事项、目标非 `main` 或作者身份未验证时，才用 `--event COMMENT --verdict needs_maintainer` 转交，按手册 §5 汇报**决策简报**（含验证盲区与公开仓卫生）。\n",
+        )
+    return (
+        f"- `needs_maintainer_ci_approval`：不放行 CI，打 `review:needs-maintainer` 标签，只读预览 diff，按手册 §5 的人话优先 4 段式决策简报向仓库管理员汇报"
+        f"（先说清作者是谁、人话版他在干嘛、现在只问「要不要允许跑 CI」及编号选项，再说明触发限制原因、安全/公开仓卫生风险与初步分类）。\n",
+        f"  - 其他情况（`product` / 目标非 `main` / P0/P1 修法牵涉 §4.2 取舍）：用 `--event COMMENT --kind <bug|aligned|product> --verdict needs_maintainer` 告知作者已完成最终审核并转交仓库管理员，按实际分类选 `--kind`，立即按手册 §5 汇报**人话优先的 4 段式决策简报**：\n"
+        f"    1. **一句话先说清**：作者是谁（优先用 `author_display` 中的中文称呼；若无别名且为组织成员可查通讯录核对）+ 人话版他在干嘛（含与同作者前序 PR 的上下集关系、合完能干嘛/还不能干嘛、体量与未触碰范围/是否改 CI 与脚本）+ 现在只请仓库管理员拍这一个板（给编号选项与推荐项）；\n"
+        f"    2. **核心取舍点（1–3 点）**：产品/架构/路线/维护成本决策及改前 → 改后行为或文案对比；\n"
+        f"    3. **安全边界、验证盲区与公开仓卫生核查**：权限/注入/监听边界、未覆盖的真机或实网验证盲区、公开仓卫生扫查（内部域名/私有痕迹/异常测试数据）、Bot 审查与 CI 实况；\n"
+        f"    4. **结论、给作者的反馈要点与同批待拍板 PR**：推荐结论、区分阻塞与非阻塞体验建议，并顺手列出 `other_waiting_maintainer` 里仍在等仓库管理员拍板的其他 PR（如有）。\n",
+    )
+
+
 def build_dispatch_prompt(
     item: dict[str, Any],
     ops_dir: Path,
@@ -200,12 +225,19 @@ def build_dispatch_prompt(
     head_sha = item["head_sha"]
     summary = _build_snapshot_summary(item, other_waiting_maintainer=other_waiting_maintainer)
     summary["sla_alerts"] = unsent_alerts or []
+    delegated = bool(item.get("delegated_decisions"))
+    fork_ci_steps, product_steps = _handoff_instructions(delegated, ops_dir, number, head_sha)
+    product_pass = (
+        "按手册 §4.3 代决时加 `--delegated-decision`；管理员已在当前提交单独批准时改用 `--maintainer-confirmed`"
+        if delegated
+        else "必须先获仓库管理员在 GitHub 当前提交上单独批准再加 `--maintainer-confirmed`"
+    )
     sla_instructions = ""
     if unsent_alerts:
         kinds = [str(alert["kind"]) for alert in unsent_alerts]
         sla_instructions = (
             "\n\n本轮同时有一次性 SLA 提醒；核对仍适用后处理以下动作，不要重复通知：\n"
-            + build_sla_instructions(kinds, ops_dir, number, head_sha)
+            + build_sla_instructions(kinds, ops_dir, number, head_sha, delegated=delegated)
         )
 
     preamble = ""
@@ -244,22 +276,17 @@ def build_dispatch_prompt(
         f"- 本会话由 `sessions.dispatch` 派发，无绑定的 schedule run，**不要调用 `schedule_notify_current_run` 或 `schedule_silence_current_run`**。\n"
         f"- 提交 GitHub Review 与同步 `review:*` 标签时，统一使用 "
         f"`python3 {ops_dir}/scripts/pr-review/scan.py post-review {number} {head_sha} --event <APPROVE|REQUEST_CHANGES|COMMENT> --kind <bug|aligned|product> --verdict <pass|changes_requested|needs_maintainer> --body-file - --sync-labels`"
-        f"（`product` 类通过时必须先获仓库管理员在 GitHub 当前提交上单独批准再加 `--maintainer-confirmed`），避免换行转义或 marker 格式出错。\n\n"
+        f"（`product` 类通过时{product_pass}），避免换行转义或 marker 格式出错。\n\n"
         f"依据 `action` 与手册执行对应步骤：\n"
         f"- `needs_ci_approval`：调用 `python3 {ops_dir}/scripts/pr-review/scan.py approve-fork-ci {number} {head_sha}` 放行安全 fork CI。\n"
-        f"- `needs_maintainer_ci_approval`：不放行 CI，打 `review:needs-maintainer` 标签，只读预览 diff，按手册 §5 的人话优先 4 段式决策简报向仓库管理员汇报"
-        f"（先说清作者是谁、人话版他在干嘛、现在只问「要不要允许跑 CI」及编号选项，再说明触发限制原因、安全/公开仓卫生风险与初步分类）。\n"
+        f"{fork_ci_steps}"
         f"- `needs_review`（最终审核）：先实时确认 CI 全绿、机器人审查已结束或已到手册第 5 节等待上限、review 线程清零且无冲突。任一不成立则不留评、不打标，直接结束本轮。随后只读审查 diff 与仓库规范，按手册 §4 先排除敏感改动，再按实际行为分类。全平台统一执行以下范围。\n"
         f"  - 先读 origin/main 的 docs/product-principles.md，按场景、用户意图、真实状态、失败恢复、跨端一致与隐私逐项核对实际 diff。恢复既有预期的纯修复归 `bug`。\n"
         f"  - 公司同事（实时 verified_colleague=true）符合产品哲学且有验证依据的改动归 `aligned`，包括新功能、交互调整、跨平台适配、纯方案文档、测试和文案。核心网络行为的修复与改进、已有依赖的升级或补丁、构建与测试脚本、主 CI 工作流 `.github/workflows/ci.yml` 中新增或调整检查步骤（不削弱已有检查，不改触发条件、权限、密钥、引用的 Action 和运行环境），只要逻辑核对清楚、有测试或 CI 覆盖，也按 `bug` / `aligned` 自动合入，真机盲区写成 P2 建议。不能仅因新增能力、文件多、改动大或碰到网络核心升级。协作者身份、白名单和昵称不能单独证明成员身份。\n"
         f"  - 只有偏离产品哲学或改变产品定位、修改审批规则 / 产品哲学 / 发布等其他 `.github/` 工作流或主 CI 的触发条件、权限、密钥、Action 与运行环境、签名权限与特权、认证隐私安全模型、更新发布流程、引入新的第三方依赖，或身份和关键证据不足（手册 §4.2）时按 `product`。已转交的同一提交不得降级。\n"
         f"  - 明确 `bug` 或 `aligned`、目标为 `main` 且无 P0/P1 阻断问题：`--event APPROVE --kind <bug|aligned> --verdict pass`，按实际类别选一个，正文写明用户收益、对应原则、失败路径与验证证据、后续建议；门禁仍满足时立即运行 `python3 {ops_dir}/scripts/pr-review/scan.py merge {number} {head_sha}` 合入 `main`（合并不发版）。\n"
         f"  - 发现可证明且修法明确的 P0/P1（修法不牵涉 §4.2 取舍）：直接退回作者，`--event REQUEST_CHANGES --kind <bug|aligned|product> --verdict changes_requested`，只写阻断项、影响和修法，不打扰仓库管理员。\n"
-        f"  - 其他情况（`product` / 目标非 `main` / P0/P1 修法牵涉 §4.2 取舍）：用 `--event COMMENT --kind <bug|aligned|product> --verdict needs_maintainer` 告知作者已完成最终审核并转交仓库管理员，按实际分类选 `--kind`，立即按手册 §5 汇报**人话优先的 4 段式决策简报**：\n"
-        f"    1. **一句话先说清**：作者是谁（优先用 `author_display` 中的中文称呼；若无别名且为组织成员可查通讯录核对）+ 人话版他在干嘛（含与同作者前序 PR 的上下集关系、合完能干嘛/还不能干嘛、体量与未触碰范围/是否改 CI 与脚本）+ 现在只请仓库管理员拍这一个板（给编号选项与推荐项）；\n"
-        f"    2. **核心取舍点（1–3 点）**：产品/架构/路线/维护成本决策及改前 → 改后行为或文案对比；\n"
-        f"    3. **安全边界、验证盲区与公开仓卫生核查**：权限/注入/监听边界、未覆盖的真机或实网验证盲区、公开仓卫生扫查（内部域名/私有痕迹/异常测试数据）、Bot 审查与 CI 实况；\n"
-        f"    4. **结论、给作者的反馈要点与同批待拍板 PR**：推荐结论、区分阻塞与非阻塞体验建议，并顺手列出 `other_waiting_maintainer` 里仍在等仓库管理员拍板的其他 PR（如有）。\n"
+        f"{product_steps}"
         f"- `ready_to_merge` / `needs_post_approval_finalize`：核对 `head_sha` 未变；若当前标记为 `needs_maintainer`，必须实时确认仓库管理员对当前 head 的有效批准严格晚于该标记，否则不要补写 `verdict=pass` 或合入。若尚未提交 `APPROVE`（`verdict=pass`），用 `scan.py post-review --sync-labels` 补齐（仅 `product` 类加 `--maintainer-confirmed`，正文写明认可点与后续建议），再调用 `scan.py merge {number} {head_sha}` 合入并留收尾说明。\n"
         f"- `needs_maintainer` 期间仓库管理员决定退回作者：用 `--event REQUEST_CHANGES --verdict changes_requested` 提交 Review，只写仓库管理员认可的修改项与修法。\n"
         f"- 冲突、CI 失败、未解决 review 线程、CI 或机器人未完成：不留评、不打标；仅在 `sla_alerts` 出现时按手册第 8 节处理。\n"
@@ -302,16 +329,25 @@ def build_sla_reminder_prompt(
         f"【一次性 SLA 提醒】{url}（作者：{author_display}）触发告警：{', '.join(kinds)}。\n\n"
         f"快照：\n```json\n{json.dumps(summary, ensure_ascii=False, indent=2)}\n```\n\n"
         f"处理要求：\n"
-        + build_sla_instructions(kinds, ops_dir, number, head_sha)
+        + build_sla_instructions(
+            kinds, ops_dir, number, head_sha, delegated=bool(item.get("delegated_decisions"))
+        )
         + "\n- 本轮由 `sessions.dispatch` 派发，无绑定的 schedule run，**不要调用 `schedule_notify_current_run` / `schedule_silence_current_run`**，也不要开启 `/pr` 自动跟进或修改 `"
         + str(ops_dir)
         + "`。"
     )
 
 
-def build_sla_instructions(kinds: list[str], ops_dir: Path, number: int, head_sha: str) -> str:
+def build_sla_instructions(
+    kinds: list[str], ops_dir: Path, number: int, head_sha: str, *, delegated: bool = False,
+) -> str:
     instructions: list[str] = []
-    if "maintainer_sla_48h" in kinds:
+    if delegated and "maintainer_sla_48h" in kinds:
+        instructions.append(
+            "- `maintainer_sla_48h`：先按手册 §4.3 重新判断能否代决，能就审完直接定并收尾；"
+            "只有保留事项才用 3–5 句人话提醒仓库管理员。"
+        )
+    elif "maintainer_sla_48h" in kinds:
         instructions.append(
             "- `maintainer_sla_48h`：无需创建 worktree、无需重读全量 diff、无需重复提交 Review；"
             "仅核对 PR 仍为 open 且 head 未变后，用 3–5 句简明人话在本会话提醒仓库管理员拍板"
@@ -321,7 +357,12 @@ def build_sla_instructions(kinds: list[str], ops_dir: Path, number: int, head_sh
         instructions.append(
             "- `author_sla_7d`：核对 PR 仍未更新后，在 PR 下发一条礼貌的中文评论提醒作者当前卡点（不重复提交 Review）。"
         )
-    if "author_sla_14d" in kinds:
+    if delegated and "author_sla_14d" in kinds:
+        instructions.append(
+            "- `author_sla_14d`：核对 PR 仍无作者回应后，礼貌留言说明先搁置、准备好后移除 `on-hold` 标签即可继续，"
+            "并打 `on-hold` 标签。不关闭 PR，不询问管理员。"
+        )
+    elif "author_sla_14d" in kinds:
         instructions.append(
             "- `author_sla_14d`：核对 PR 仍无作者回应后，直接在本会话用简明人话请仓库管理员决定继续等待还是关闭（不要擅自关闭）。"
         )

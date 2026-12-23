@@ -256,7 +256,7 @@ def _review(
 class AlignedReviewTests(TestCase):
     def test_aligned_approval_and_merge_recheck_the_same_commit(self):
         parser = scan.build_parser()
-        paths = ["ios/SceneDetails.swift", "DESIGN.md"]
+        paths = [{"filename": "ios/SceneDetails.swift"}, {"filename": "DESIGN.md"}]
         pr = _make_pr(from_fork=False, pushed_at="2020-01-01T00:00:00Z")
         payloads = []
 
@@ -271,7 +271,7 @@ class AlignedReviewTests(TestCase):
             mock.patch.object(scan, "fetch_single_pr", return_value=pr),
             mock.patch.object(scan, "fetch_maintainers", return_value={"alice"}),
             mock.patch.object(scan, "fetch_branch_rules_state", return_value=([], False)),
-            mock.patch.object(scan, "fetch_commit_changed_files", return_value=(paths, False)) as compare,
+            mock.patch.object(scan, "fetch_commit_changed_entries", return_value=(paths, False)) as compare,
             mock.patch.object(scan, "run_gh", side_effect=submit),
             mock.patch.object(sys, "stdout", io.StringIO()),
         ):
@@ -457,7 +457,8 @@ class AlignedReviewTests(TestCase):
                 mock.patch.object(scan, "fetch_single_pr", return_value=pr),
                 mock.patch.object(scan, "fetch_maintainers", return_value={"review-bot"}),
                 mock.patch.object(scan, "fetch_branch_rules_state", return_value=(None, None)) as rules,
-                mock.patch.object(scan, "fetch_commit_changed_files", return_value=(["a.go", "b.go"], False)),
+                mock.patch.object(scan, "fetch_commit_changed_entries", return_value=(
+                    [{"filename": "a.go"}, {"filename": "b.go"}], False)),
                 mock.patch.object(scan, "sync_pr_labels", return_value={}) as sync,
                 mock.patch.object(scan, "run_gh", return_value="{}") as publish,
                 mock.patch.object(sys, "stdout", io.StringIO()),
@@ -639,6 +640,158 @@ class MaintainerTests(TestCase):
             with self.assertRaisesRegex(scan.CommandError, "missing explicit"):
                 scan.cmd_post_review(args)
             run.assert_not_called()
+
+
+class DelegatedDecisionTests(TestCase):
+    PASS = f"<!-- xdial-review head={SHA_A} base=main kind=product verdict=pass decision=delegated -->"
+    WAIT = f"<!-- xdial-review head={SHA_A} base=main kind=product verdict=needs_maintainer -->"
+    OLD = "2020-01-01T00:00:00Z"
+
+    def _run(self, command, pr, *, config=None, admins=("review-bot",), entries=None, posted=None):
+        def gh(cmd, *, stdin_text=None, timeout=None):
+            if posted is not None:
+                posted.append(json.loads(stdin_text) if stdin_text else cmd)
+            return "{}"
+
+        with (
+            mock.patch.object(scan, "load_local_config",
+                              return_value={"delegated_decisions": True} if config is None else config),
+            mock.patch.object(scan, "fetch_single_pr", return_value=pr),
+            mock.patch.object(scan, "fetch_maintainers", return_value=set(admins)),
+            mock.patch.object(scan, "fetch_branch_rules_state", return_value=(_xdial_main_rules(), False)),
+            mock.patch.object(scan, "fetch_commit_changed_entries",
+                              return_value=(entries or [{"filename": "ARCHITECTURE.md"}], False)),
+            mock.patch.object(scan, "fetch_commit_changed_files",
+                              return_value=(scan.extract_changed_paths(entries or [{"filename": "tool.py"}]), False)),
+            mock.patch.object(scan, "fetch_action_required_runs",
+                              return_value={SHA_A: [{"id": 5, "name": "CI", "head_sha": SHA_A}]}),
+            mock.patch.object(scan, "run_gh", side_effect=gh),
+            mock.patch.object(sys, "stdout", io.StringIO()),
+        ):
+            args = scan.build_parser().parse_args(["--reviewer", "review-bot", *command])
+            return args.func(args)
+
+    def _approve(self, pr, *extra, kind="product", **kwargs):
+        return self._run([
+            "post-review", "72", SHA_A, "--kind", kind, "--event", "APPROVE", "--verdict", "pass",
+            "--delegated-decision", "--body", "符合产品哲学", *extra,
+        ], pr, **kwargs)
+
+    def test_delegated_approval_posts_a_distinct_marker_and_merges(self):
+        handed_off = [_review(body=self.WAIT, submitted_at="2026-12-01T11:00:00Z")]
+        for reviews, fork in (([], False), (handed_off, False), ([], True)):
+            with self.subTest(handed_off=bool(reviews), fork=fork):
+                posted = []
+                state = "BLOCKED" if fork else "CLEAN"
+                pr = _make_pr(reviews=list(reviews), from_fork=fork, merge_state_status=state, pushed_at=self.OLD)
+                self.assertEqual(self._approve(pr, posted=posted), 0)
+                self.assertEqual(posted[0]["body"].splitlines()[-1], self.PASS)
+                pr["reviews"]["nodes"].append(_review(state="APPROVED", body=posted[0]["body"]))
+                merged = []
+                self.assertEqual(self._run(["merge", "72", SHA_A], pr, posted=merged), 0)
+                self.assertEqual("--admin" in merged[0], fork)
+
+    def test_delegation_needs_an_opted_in_current_admin_and_a_colleague(self):
+        signing = {"filename": "ios/project.yml", "patch": "@@ -1 +1 @@\n-  A: 1\n+    DEVELOPMENT_TEAM: OTHER"}
+        cases = (
+            (dict(), dict(config={}), "not enabled"),
+            (dict(), dict(config={"delegated_decisions": "true"}), "not enabled"),
+            (dict(), dict(admins=("alice",)), "not enabled"),
+            (dict(author_association="COLLABORATOR"), dict(), "organization member"),
+            (dict(author="review-bot"), dict(), "self-approval"),
+            (dict(checks=_all_ci_checks(fail_job=scan.REQUIRED_CI_JOBS[0])), dict(), "blocked"),
+            (dict(unresolved_threads=1), dict(), "blocked"),
+            (dict(labels=["on-hold"]), dict(), "blocked"),
+            (dict(reviews=[_review(body=self.WAIT)], unresolved_threads=1), dict(), "blocked"),
+            (dict(reviews=[_review(body=self.WAIT)], checks=[]), dict(), "blocked"),
+            (dict(reviews=[_review(author="alice", state="CHANGES_REQUESTED")]),
+             dict(admins=("review-bot", "alice")), "CHANGES_REQUESTED"),
+            (dict(base_ref="xdial-beta"), dict(), "requires main"),
+            (dict(), dict(entries=[{"filename": "docs/agent/pr-review.md"}]), "sensitive"),
+            (dict(), dict(entries=[signing]), "signing identity"),
+        )
+        for pr_args, run_args, message in cases:
+            with self.subTest(pr=pr_args, run=run_args):
+                posted = []
+                with self.assertRaisesRegex(scan.CommandError, message):
+                    self._approve(_make_pr(**{"pushed_at": self.OLD, **pr_args}), posted=posted, **run_args)
+                self.assertEqual(posted, [])
+        for kind, extra in (("bug", []), ("aligned", []), ("product", ["--maintainer-confirmed"])):
+            with self.subTest(kind=kind), self.assertRaisesRegex(scan.CommandError, "only applies"):
+                self._approve(_make_pr(pushed_at=self.OLD), *extra, kind=kind)
+
+    def test_delegated_marker_never_outlives_the_delegation_or_beats_an_objection(self):
+        approval = _review(state="APPROVED", body=self.PASS)
+        for name, reviews, kwargs, eligible in (
+            ("active", [approval], {}, True),
+            ("switched off", [approval], {"delegated": False}, False),
+            ("other admin objects", [approval, _review(author="alice", state="CHANGES_REQUESTED")], {}, False),
+            ("own objection", [_review(state="CHANGES_REQUESTED", submitted_at="2026-12-01T11:00:00Z"), approval], {}, False),
+            ("dismissed", [_review(state="DISMISSED", body=self.PASS)], {}, False),
+            ("older than hand-off", [approval, _review(body=self.WAIT, submitted_at="2026-12-01T11:45:00Z")], {}, False),
+            ("plain product pass", [_review(state="APPROVED", body=self.PASS.replace(" decision=delegated", ""))], {}, False),
+            ("wrong kind after hand-off", [_review(body=self.WAIT, submitted_at="2026-12-01T11:00:00Z"), _review(
+                state="APPROVED", body=self.PASS.replace("kind=product", "kind=aligned"))], {}, False),
+        ):
+            with self.subTest(name=name):
+                result = _evaluate_pr(_make_pr(reviews=reviews), maintainers={"review-bot", "alice"}, now=NOW,
+                                      **{"delegated": True, **kwargs})
+                self.assertEqual(result["merge_eligibility"]["eligible"], eligible)
+
+    def test_merge_rechecks_reserved_paths_and_membership(self):
+        merge = ["merge", "72", SHA_A]
+        for pr_args, entries, message in (
+            ({}, [{"filename": "AGENTS.md"}], "sensitive"),
+            ({"author_association": "CONTRIBUTOR", "from_fork": False}, None, "organization member"),
+        ):
+            posted = []
+            pr = _make_pr(reviews=[_review(state="APPROVED", body=self.PASS)], pushed_at=self.OLD, **pr_args)
+            with self.subTest(message=message), self.assertRaisesRegex(scan.CommandError, message):
+                self._run(merge, pr, entries=entries, posted=posted)
+            self.assertEqual(posted, [])
+
+    def test_reserved_paths_and_signing_lines(self):
+        for path in (".github/workflows/release.yml", ".cindy/schedule.json", "docs/agent/pr-review.md", "AGENTS.md",
+                     "scripts/pr-review/scan.py", "scripts/tests/test_pr_review.py", "docs/product-principles.md",
+                     "scripts/publish-release.py", "scripts/check-public-content.sh", "macos/Host.entitlements",
+                     "ios/ExportOptions.plist", "./.GitHub/CODEOWNERS", ""):
+            self.assertTrue(scan.reserved_for_admin(path), path)
+            self.assertTrue(scan.requires_manual_review(path), path)
+        for path in ("ARCHITECTURE.md", "docs/agent/updates.md", "android/AndroidManifest.xml", "ios/project.yml",
+                     "packaging/linux/install.sh", ".github/workflows/ci.yml"):
+            self.assertFalse(scan.reserved_for_admin(path), path)
+        for patch, expected in (("+  - Sources/New.swift", False), ("   DEVELOPMENT_TEAM: X\n+  - New.swift", False),
+                                ("-    CODE_SIGN_IDENTITY: A", True), ("+PRODUCT_BUNDLE_IDENTIFIER: b", True),
+                                ("", True), (None, True)):
+            self.assertEqual(scan.changes_signing({"filename": "macos/store.yml", "patch": patch}), expected, patch)
+        self.assertFalse(scan.changes_signing({"filename": "core/sign.go", "patch": "+codesign"}))
+
+    def test_delegated_fork_ci_is_limited_to_colleagues_and_unreserved_paths(self):
+        command = ["approve-fork-ci", "72", SHA_A, "--delegated-decision"]
+        posted = []
+        self.assertEqual(self._run(command, _make_pr(), posted=posted), 0)
+        self.assertEqual(len(posted), 1)
+        for pr_args, run_args in (
+            ({}, {"config": {}}),
+            ({}, {"admins": ("alice",)}),
+            ({"author_association": "CONTRIBUTOR"}, {}),
+            ({}, {"entries": [{"filename": ".github/workflows/ci.yml"}]}),
+            ({}, {"entries": [{"filename": "scripts/pr-review/scan.py"}]}),
+            ({"reviews": [_review(author="alice", state="CHANGES_REQUESTED")]}, {"admins": ("review-bot", "alice")}),
+        ):
+            posted = []
+            with self.subTest(pr=pr_args, run=run_args), self.assertRaisesRegex(scan.CommandError, "delegated scope"):
+                self._run(command, _make_pr(**pr_args), posted=posted, **run_args)
+            self.assertEqual(posted, [])
+
+    def test_prompt_decides_instead_of_asking_only_when_delegated(self):
+        for delegated in (False, True):
+            item = _evaluate_pr(_make_pr(), now=NOW, delegated=delegated)
+            prompt = watch.build_dispatch_prompt(item, ROOT)
+            self.assertEqual("--delegated-decision" in prompt, delegated)
+            self.assertEqual("给编号选项与推荐项" in prompt, not delegated)
+            sla = watch.build_sla_instructions(["author_sla_14d"], ROOT, 72, SHA_A, delegated=delegated)
+            self.assertEqual("on-hold" in sla, delegated)
 
 
 class AuthorDecisionTests(TestCase):
@@ -1799,6 +1952,7 @@ class CommitBoundSecurityTests(TestCase):
             pr_number=88,
             head_sha=SHA_A,
             force_maintainer_approved=False,
+            delegated_decision=False,
             dry_run=False,
         )
         with (
@@ -1831,7 +1985,7 @@ class CommitBoundSecurityTests(TestCase):
         )
         args = argparse.Namespace(
             repo="xindong/XDial", config=None, pr_number=89, head_sha=SHA_A,
-            force_maintainer_approved=True, dry_run=False, reviewer="review-bot",
+            force_maintainer_approved=True, delegated_decision=False, dry_run=False, reviewer="review-bot",
         )
 
         def run(second_pr):
@@ -2134,6 +2288,7 @@ class UpgradedWorkflowContractTests(TestCase):
             body="批准合入",
             body_file=None,
             maintainer_confirmed=False,
+            delegated_decision=False,
             sync_labels=True,
             dry_run=False,
         )
@@ -2167,6 +2322,7 @@ class UpgradedWorkflowContractTests(TestCase):
             body="仓库管理员已确认批准。\n\n认可点：边界清晰。",
             body_file=None,
             maintainer_confirmed=True,
+            delegated_decision=False,
             sync_labels=True,
             dry_run=False,
         )
@@ -2195,7 +2351,7 @@ class UpgradedWorkflowContractTests(TestCase):
         args = argparse.Namespace(
             repo="xindong/XDial", pr_number=83, head_sha=SHA_A, event="COMMENT",
             kind="product", verdict="needs_maintainer", body="请仓库管理员确认。", body_file=None,
-            maintainer_confirmed=False, sync_labels=True, dry_run=False,
+            maintainer_confirmed=False, delegated_decision=False, sync_labels=True, dry_run=False,
         )
         pr_live = _make_pr(number=83, head_sha=SHA_A)
         reviews = pr_live["reviews"]["nodes"]

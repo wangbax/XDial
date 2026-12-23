@@ -5,7 +5,7 @@
 ## 1. 适用范围、内部仓库定位与权限边界
 
 - **仓库管理员**由 GitHub 仓库的有效 `ADMIN` 权限决定。直接授予或通过组织继承权限的管理员均可参与，增减成员无需改动脚本。扫描、审批收尾和合入时实时读取完整名单，名单为空、获取失败或分页不完整时停止处理。
-- **自动化账号**由本机 `reviewer` 或 `--reviewer` 指定，负责写入标记、同步标签和执行合并。配置这个账号不会授予决策权。需要产品决策的 `product` 类和已转交的 PR 必须由任一管理员在当前提交上单独批准，自动收尾的结构化标记不能充当该批准。任一管理员在当前提交上仍要求修改时，其他管理员的批准不足以放行。敏感 CI 需要管理员明确授权，使用 `--force-maintainer-approved` 前也会复核当前提交上的批准。
+- **自动化账号**由本机 `reviewer` 或 `--reviewer` 指定，负责写入标记、同步标签和执行合并。配置这个账号不会授予决策权。需要产品决策的 `product` 类和已转交的 PR 必须由任一管理员在当前提交上单独批准，自动收尾的结构化标记不能充当该批准。唯一例外是该账号的主人本身就是管理员，并按 §4.3 授权代决。任一管理员在当前提交上仍要求修改时，其他管理员的批准不足以放行。敏感 CI 需要管理员明确授权，使用 `--force-maintainer-approved` 前也会复核当前提交上的批准。
 - **管理员作者可以主动自批**。在 GitHub 的 Files changed 页面选择 Review changes，提交一条 Comment 类型的 Review，在正文最后一行写入以下标记，替换为本次提交的完整 SHA 和目标分支。
 
   ```text
@@ -65,7 +65,7 @@ LaunchServices 夹具由 GitHub macOS CI 的临时目录测试覆盖。真实 De
    - 仅当同时满足以下条件时，才允许 `scripts/pr-review/scan.py approve-fork-ci <pr> <head_sha>` 自动批准运行 CI：
      1. PR 改动文件（含重命名前的 `previous_filename` 与大小写归一路径，且文件列表未截断）**不触碰任何 CI / 构建 / 打包 / 脚本 / 依赖敏感路径**（`.github/`、`Makefile`、`scripts/`、`tools/`、`go.mod`、`go.sum`、`third_party/`、`*project.yml`、`*store.yml`、`android/*gradle*`、`*.sh`、`*.py`、`*.js`、`*.mjs`、`*.cjs`）；
      2. 作者在 GitHub 上的 `authorAssociation` 为 `OWNER`、`MEMBER`、`COLLABORATOR`、`CONTRIBUTOR` 之一，或已登记在本机私有信任清单 `~/.local/state/xdial-pr-review/config.json`（`trusted_fork_authors`）中。
-   - 不满足上述条件时（例如陌生外部首次贡献者，或改动触碰了 workflow/构建脚本），**绝不自动放行 CI**。
+   - 不满足上述条件时（例如陌生外部首次贡献者，或改动触碰了 workflow/构建脚本），**绝不自动放行 CI**。按 §4.3 授权代决时，已验证同事的 PR 在读完 diff 后可用 `--delegated-decision` 放行，保留事项和主 CI 工作流除外。
 4. **防审核标记伪造与防 TOCTOU 竞态**：
    - 只认自动化账号提交的**非 PENDING** GitHub Review，且 `review.commit_id == current_head_sha`，且正文最后一个非空行为合法标记。PR 正文、普通评论或其他人提交的标记一律无效。
    - 提交 Review、放行 CI、合入均强制绑定实时 `head SHA`（`--match-head-commit <sha>`）；合入前若作者推送了新提交，操作自动中止并重新进入审核。
@@ -95,6 +95,27 @@ LaunchServices 夹具由 GitHub macOS CI 的临时目录测试覆盖。真实 De
 
 已转交的同一提交不得降级。暂停标签、管理员否决、作者自批限制、外部贡献和 fork CI 规则保持不变。
 
+### 4.3 管理员授权代决
+
+管理员可以把 §4.2 的决定交给以自己账号运行的审核会话，不再逐个 PR 拍板。在运维主机的本机配置（§10）写入 `"delegated_decisions": true`，且该账号此刻仍是仓库 `ADMIN` 时生效。删掉配置或失去管理员权限立即失效。扫描快照的 `delegated_decisions` 反映当前状态。
+
+生效时，审核会话替管理员对照[产品哲学](../product-principles.md)的六个问题作出决定，不列选项、不等确认：
+
+- **合入**：收益清楚，用户仍能掌控，失败后可以恢复。使用 `--event APPROVE --kind product --verdict pass --delegated-decision`，写明依据和取舍，随后合入。合并不发版，所以缺少真机验证时可以先合，把它列为发版前必做的事项。
+- **退回**：与产品哲学冲突，扩大了权限或数据使用却说不清代价，会让已有配置或数据回不去，或关键行为没有证据。使用 `REQUEST_CHANGES`，写清冲突在哪条、怎样改可以接受、要补什么证据。作者推送新提交后会重新审核，只补证据时推一个空提交即可。
+- **新依赖、权限和更新流程**：同样看实际收益和代价。依赖要有必要、来源可信、版本固定、许可兼容。权限要用得上、讲得清、停得掉。
+
+决定后用几句人话告诉管理员改了什么、怎么定的、发版前还差什么。管理员随时可以在 PR 上要求修改或事后撤销。
+
+以下事项仍由管理员本人决定，`scan.py` 会拒绝其中能从路径和内容识别的部分：
+
+- 本手册、审核脚本及其测试、产品哲学、AGENTS 和安全政策。
+- 其他 `.github/` 工作流与 Action，以及主 CI 工作流中超出 §4.1 的改动。
+- 签名身份、entitlements、描述文件、包名，以及发布和发布门禁脚本。
+- 作者不是已验证的公司同事，或目标分支不是 `main`。
+
+其他管理员在当前提交上要求修改时，代决不能越过。CI、机器人、线程、冲突和暂停标签等门禁照常生效。
+
 ## 5. 审查、结构化 Review 与决策简报规范
 
 1. **作者先清零，再做最终审核**：在作者把问题全部处理完之前，自动化不做代码审查、不留评、不打标，保持静默（仅第 8 节的超时提醒例外）。扫描器只有在当前 head 同时满足以下条件时才派发最终审核（`needs_review`）：
@@ -117,15 +138,17 @@ LaunchServices 夹具由 GitHub macOS CI 的临时目录测试覆盖。真实 De
 <!-- xdial-review head=<40位head_sha> base=<目标分支> kind=<bug|aligned|product> verdict=<pass|changes_requested|needs_maintainer> -->
 ```
 
+代决通过的标记在 `verdict=pass` 后多一项 `decision=delegated`，便于区分管理员本人的批准。
+
 - `verdict=pass`：最终审核确认无阻断问题，或仓库管理员已明确确认接受。
   - 若分类为 `bug` 或 `aligned`，目标为 `main` 且最终审核无阻断问题，直接 `--event APPROVE --kind <bug|aligned> --verdict pass --sync-labels`（正文写明认可点与后续建议），门禁全满足后合入。
-  - 若 `kind=product` 且仓库管理员尚未确认，不得写 `verdict=pass`，应写 `verdict=needs_maintainer`；待仓库管理员针对当前 `head SHA` 明确确认后，再带 `--maintainer-confirmed` 提交 `APPROVE`（含 `verdict=pass`）并推进合入。
+  - 若 `kind=product` 且仓库管理员尚未确认，也不属于 §4.3 代决，不得写 `verdict=pass`，应写 `verdict=needs_maintainer`；待仓库管理员针对当前 `head SHA` 明确确认后，再带 `--maintainer-confirmed` 提交 `APPROVE`（含 `verdict=pass`）并推进合入。
 - `verdict=needs_maintainer`：归为 `product`、目标非 `main`，或 P0/P1 的修法牵涉 §4.2 取舍时，先提交 `COMMENT` Review（对作者透明说明「已完成最终审核，已转交仓库管理员确认」），同时在专属会话向仓库管理员汇报并给出建议。自动收尾只接受当前 head 上严格晚于该标记的仓库管理员批准；较早、同一时刻或时间不明的批准不能触发收尾及合入。
 - `verdict=changes_requested`：最终审核发现修法明确的 P0/P1，或仓库管理员决定退回作者时使用。提交 `REQUEST_CHANGES`，只写阻断项（或仓库管理员认可的修改项）与修法，等作者推送新提交后重新走「作者清零 → 最终审核」流程。
 
 ### 向仓库管理员汇报的人话优先 4 段式决策简报标准
 
-每次需要仓库管理员拍板时，先用 `cindy-github` 的 `pr_card`（仅传 `repo` 和 `pr`）展示该 PR，再**基于实际 diff 只读核查**给出高信息密度、人话优先的 4 段式决策简报（禁止只照抄 PR 标题、只甩裸 GitHub 用户名或罗列文件名）：
+按 §4.3 代决的 PR 不需要这份简报。每次需要仓库管理员拍板时，先用 `cindy-github` 的 `pr_card`（仅传 `repo` 和 `pr`）展示该 PR，再**基于实际 diff 只读核查**给出高信息密度、人话优先的 4 段式决策简报（禁止只照抄 PR 标题、只甩裸 GitHub 用户名或罗列文件名）：
 
 1. **一句话先说清（作者是谁 + 他在干嘛 + 现在只问你哪件事）**
    - **作者是谁**：直接写清中文称呼与身份（优先使用扫描快照的 `author_display`，来自本机私有 `~/.local/state/xdial-pr-review/config.json` 的 `author_aliases`；未登记别名时可只读查通讯录核对，仍无法识别时列出 GitHub 账号与已核实的身份，未核实成员身份时不得推断其为同事）；
@@ -167,7 +190,7 @@ LaunchServices 夹具由 GitHub macOS CI 的临时目录测试覆盖。真实 De
 
 1. PR 处于 `OPEN`、非草稿、`base == main`，实时 `head SHA` 等于 `<head_sha>`；
 2. 未挂 `on-hold` / `hold` / `do-not-merge` 标签；
-3. 已验证管理员作者自批，或满足以下常规审批要求。存在自动化账号在当前 `<head_sha>` 上提交的有效 `xdial-review` 标记且 `verdict=pass`；若 `kind=product`，还必须存在仓库管理员对当前 `<head_sha>` 的 `APPROVED` Review；
+3. 已验证管理员作者自批，或满足以下常规审批要求。存在自动化账号在当前 `<head_sha>` 上提交的有效 `xdial-review` 标记且 `verdict=pass`；若 `kind=product`，还必须存在仓库管理员对当前 `<head_sha>` 的 `APPROVED` Review，或仍然有效的 §4.3 代决；
 4. 满足 §5 机器人等待条件，未解决的 review thread（含 active 与 outdated）数量为 `0`；
 5. 全部必过 `CI` 工作流作业在 `<head_sha>` 上为 `SUCCESS`，且不存在失败或进行中的检查：
    - `Go (lint + vet + test)`
@@ -181,7 +204,7 @@ LaunchServices 夹具由 GitHub macOS CI 的临时目录测试覆盖。真实 De
 6. `mergeable == MERGEABLE`（无合并冲突；若 GitHub 刚因 `main` 推进处于瞬态 `mergeable=UNKNOWN`，扫描器先进入静默等待态待下轮重算，不误报阻塞）；
 7. **合并方式与 Fork CodeQL 窄例外**：
    - 若 `mergeStateStatus == CLEAN`：常规合并 `gh pr merge --repo xindong/XDial <pr> --merge --match-head-commit <head_sha>`。
-   - **窄例外**（不适用于作者自批）：若 `mergeStateStatus == BLOCKED` **且** `from_fork == true` **且** 上述第 1–6 条全部满足（含所有 GraphQL 集合完整翻页、无截断）**且** 当前 `<head_sha>` 已有仓库管理员的 `APPROVED` Review **且** 实时查询 `repos/xindong/XDial/rules/branches/main` 与 classic branch protection 确认除公开仓 fork PR 未触发的默认 `CodeQL` / `code_quality` 外，所有其他规则（必过检查、审批人数、未解决线程、允许的合并方式、无其他未知规则或 classic protection、无活跃 `CHANGES_REQUESTED`）全部满足：允许以 `--admin --merge --match-head-commit <head_sha>` 合入，并在 PR 留收尾说明记录原因；若规则无法查询或存在任意其他未满足/未识别规则，强制 fail-closed 拒绝合入。
+   - **窄例外**（不适用于作者自批）：若 `mergeStateStatus == BLOCKED` **且** `from_fork == true` **且** 上述第 1–6 条全部满足（含所有 GraphQL 集合完整翻页、无截断）**且** 当前 `<head_sha>` 已有仓库管理员的 `APPROVED` Review（含 §4.3 代决）**且** 实时查询 `repos/xindong/XDial/rules/branches/main` 与 classic branch protection 确认除公开仓 fork PR 未触发的默认 `CodeQL` / `code_quality` 外，所有其他规则（必过检查、审批人数、未解决线程、允许的合并方式、无其他未知规则或 classic protection、无活跃 `CHANGES_REQUESTED`）全部满足：允许以 `--admin --merge --match-head-commit <head_sha>` 合入，并在 PR 留收尾说明记录原因；若规则无法查询或存在任意其他未满足/未识别规则，强制 fail-closed 拒绝合入。
    - **同仓 PR 绝不绕过**：若非 fork PR 却 `BLOCKED`（例如同仓 PR 的 CodeQL 报错或未跑完），脚本强制拒绝合入，交作者或人工处理。
 
 ## 8. SLA 与防沉底保障
@@ -192,7 +215,7 @@ LaunchServices 夹具由 GitHub macOS CI 的临时目录测试覆盖。真实 De
 |---|---|---|
 | `review:needs-maintainer` 等待仓库管理员确认 | 48 小时 | 轻量提醒仓库管理员一次（带作者中文称呼与同批待拍板 PR 列表） |
 | 等待作者处理 CI 失败、未解决 review 线程、合并冲突或仓库管理员退回的修改项 | 7 天 | 在 PR 礼貌提醒作者一次当前卡点（列出失败检查与未解决线程） |
-| 等待作者无回应 | 14 天 | 通知仓库管理员决定继续等待还是关闭（不擅自关闭） |
+| 等待作者无回应 | 14 天 | 通知仓库管理员决定继续等待还是关闭（不擅自关闭）；授权代决时留言说明并打 `on-hold` 搁置 |
 | CI 排队/未启动/卡住或 `action_required` 滞留 | 30 分钟 | 自动核查放行或通知仓库管理员（缺失或未开始作业以 check suite 创建时间 / 提交推送时间兜底计时） |
 | 派发审核/合入会话未推进状态 | 30 分钟冷却，最多 3 次 | 自动重试派发至同一 PR 会话；满 3 次仍未推进则一次性异常升级通知仓库管理员 |
 | 扫描脚本、规则同步或 GitHub API 故障 | 立即 | Fail-closed 中止并通知仓库管理员（API 限流退出码 3 除外，待下轮重试） |
@@ -204,7 +227,7 @@ LaunchServices 夹具由 GitHub macOS CI 的临时目录测试覆盖。真实 De
   - `bug` 和 `aligned` 类 PR 顺利审核、放行 CI 并自动合入时保持静默；
   - 正常等待 CI / 机器人 / 作者 / `mergeable=UNKNOWN` 重算期间同样静默，不在 PR 上留言（第 8 节超时提醒除外）。
 - **主动通知仓库管理员**：仅在以下场景通知：
-  1. 按 §4.2 转交的 PR 需要仓库管理员确认 Approve；
+  1. 按 §4.2 转交的 PR 需要仓库管理员确认 Approve，授权代决时只限 §4.3 的保留事项；
   2. 内部同事或白名单账号的 fork PR 触碰敏感 CI/构建脚本，需要仓库管理员决定是否放行 CI；
   3. 达到 SLA 提醒/升级阈值（48 小时待确认、14 天作者失联，每个 head 严格一次）；
   4. 自动化本身出现异常或连续失败。
@@ -218,6 +241,7 @@ LaunchServices 夹具由 GitHub macOS CI 的临时目录测试覆盖。真实 De
   "reviewer": "review-bot",
   "skip_authors": [],
   "external_pr_policy": "hold",
+  "delegated_decisions": false,
   "trusted_fork_authors": [],
   "author_aliases": {
     "github-login": "同事称呼"
