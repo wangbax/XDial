@@ -1663,7 +1663,13 @@ def evaluate_pr(
             action = "needs_maintainer"
             # First transition notifies when marker is posted; SLA re-triggers at 48h.
             # Under delegation the earlier hand-off is looked at once, whatever reminders were sent.
-            wake_once = delegated and colleague and base_ref == "main"
+            # The wake waits for the same gates a first review waits for, so the one dispatch
+            # arrives when the session can actually approve.
+            wake_once = (
+                delegated and colleague and base_ref == "main"
+                and not checks["failed_checks"] and checks["all_required_green"]
+                and bots_settled and unresolved_threads == 0
+            )
             needs_agent = wake_once
             reason = "product/boundary change waiting for maintainer confirmation"
             anchor_time = parse_iso8601(marker.submitted_at) or anchor_time
@@ -2490,7 +2496,7 @@ def requires_manual_review(path: str) -> bool:
 SIGNING_FILE_SUFFIXES = ("project.yml", "store.yml", ".xcconfig", ".pbxproj")
 SIGNING_LINE_RE = re.compile(
     r"code_?sign|team|provisioning|entitlement|capabilit|bundle_?id|application-groups|"
-    r"keychain-access|networkextension|com\.apple\.",
+    r"keychain-access|networkextension|com\.apple\.|app_?group|keychain_?group",
     re.IGNORECASE,
 )
 

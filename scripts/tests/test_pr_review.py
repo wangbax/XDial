@@ -794,6 +794,8 @@ class DelegatedDecisionTests(TestCase):
             self.assertFalse(scan.reserved_for_admin(path), path)
         self.assertEqual(scan.signing_blocks("a:\n  b: 1\n  com.apple.x:\n    - p\n  c: 2\nteam: t\n"),
                          [("com.apple.x:", "- p"), ("team: t",)])
+        self.assertNotEqual(scan.signing_blocks("    XDIAL_APP_GROUP: group.a\n"), scan.signing_blocks("    XDIAL_APP_GROUP: group.b\n"))
+        self.assertNotEqual(scan.signing_blocks("    XDIAL_SHARED_KEYCHAIN_GROUP: k.a\n"), scan.signing_blocks("    XDIAL_SHARED_KEYCHAIN_GROUP: k.b\n"))
         self.assertEqual(scan.signing_blocks("entitlements:\n- a\n- b\nother: 1\r\n"), [("entitlements:", "- a", "- b")])
         self.assertFalse(scan.changes_signing("o/r", "m", "h", {"filename": "core/sign.go", "status": "modified"}))
 
@@ -846,6 +848,14 @@ class DelegatedDecisionTests(TestCase):
                     self.assertFalse(quiet["needs_agent"], other)
                     self.assertEqual(quiet["fingerprint"], _evaluate_pr(
                         _make_pr(**variant), now=NOW, **kwargs)["fingerprint"])
+        # The wake waits until CI is green, so the single dispatch is not spent on a pending rerun.
+        pending = _evaluate_pr(_make_pr(reviews=[wait], labels=label, checks=_all_ci_checks(pending_job=sorted(scan.REQUIRED_CI_JOBS)[0])),
+                               now=NOW, delegated=True)
+        self.assertEqual(pending["fingerprint"], _evaluate_pr(
+            _make_pr(reviews=[wait], labels=label, checks=_all_ci_checks(pending_job=sorted(scan.REQUIRED_CI_JOBS)[0])), now=NOW)["fingerprint"])
+        green = _evaluate_pr(_make_pr(reviews=[wait], labels=label), now=NOW, delegated=True)
+        self.assertTrue(green["needs_agent"])
+        self.assertNotEqual(green["fingerprint"], _evaluate_pr(_make_pr(reviews=[wait], labels=label), now=NOW)["fingerprint"])
         # The 48 hour reminder was already used up before delegation was enabled.
         pr = _make_pr(reviews=[wait], labels=label, pushed_at="2026-11-25T00:00:00Z")
         client, writer = _make_mock_client(2)
