@@ -6,7 +6,8 @@ struct LocalPowerButton: View {
 
     var body: some View {
         let available = !model.applyingProxy && (model.running || model.canStart)
-        let fill = model.running ? XDialPalette.danger : XDialPalette.primaryAction
+        let fill = model.running ? XDialPalette.danger.opacity(0.1) : XDialPalette.primaryAction
+        let ink = model.running ? XDialPalette.danger : XDialPalette.surface
         Button {
             if model.running { model.stop() } else { model.start() }
         } label: {
@@ -17,9 +18,9 @@ struct LocalPowerButton: View {
             }
             .font(.system(size: compact ? 12 : 13, weight: .semibold))
             .frame(maxWidth: compact ? nil : .infinity)
-            .padding(.horizontal, 10).frame(height: compact ? 26 : 34)
-            .foregroundStyle(available ? XDialPalette.surface : XDialPalette.disabled)
-            .background(available ? fill : XDialPalette.divider, in: RoundedRectangle(cornerRadius: 7))
+            .padding(.horizontal, 14).frame(height: compact ? 31 : 36)
+            .foregroundStyle(available ? ink : XDialPalette.disabled)
+            .background(available ? fill : XDialPalette.divider, in: Capsule())
             .contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(!available)
     }
@@ -28,7 +29,7 @@ struct LocalPowerButton: View {
 struct LocalInspector: View {
     @ObservedObject var model: LocalProxyModel
     @Binding var adding: Bool
-    var dismiss: (() -> Void)? = nil
+    let dismiss: () -> Void
     @State private var copied: String?
     @State private var reset: Task<Void, Never>?
 
@@ -37,29 +38,30 @@ struct LocalInspector: View {
         return [(.automatic, "自动"), (.ai, "AI 分流"), (.myIP, "MyIP"), (.company, "公司网络")]
     }
 
-    private var compact: Bool { model.mode == .automatic || (model.mode == .company && model.includeAI) }
-
     var body: some View {
         VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Text("网络控制").font(.system(size: 17, weight: .bold))
+                if model.locked {
+                    DashboardBadge(title: "停止后可编辑", symbol: "lock", color: XDialPalette.textSecondary)
+                }
+                Spacer()
+                LocalIconButton(symbol: "xmark", label: "关闭网络控制", action: dismiss)
+            }.padding(.horizontal, 20).frame(height: 52)
+            if let message = model.message {
+                HStack {
+                    Text(message).foregroundStyle(XDialPalette.warning).font(.callout)
+                        .textSelection(.enabled).lineLimit(3).help(message)
+                    Spacer()
+                    LocalIconButton(symbol: "xmark", label: "关闭提示") { model.message = nil }
+                }.padding(.horizontal, 18).padding(.bottom, 9)
+            }
             ScrollView {
-                VStack(alignment: .leading, spacing: compact ? 8 : 13) {
-                    HStack(spacing: 7) {
-                        Image(systemName: "slider.horizontal.3").foregroundStyle(XDialPalette.accent)
-                        Text("网络控制").font(.system(size: 14, weight: .semibold))
-                        Spacer()
-                        if model.locked {
-                            Label("停止后可编辑", systemImage: "lock")
-                                .foregroundStyle(XDialPalette.textSecondary).font(.caption)
-                        }
-                        if let dismiss {
-                            LocalIconButton(symbol: "xmark", label: "关闭网络控制", action: dismiss)
-                        }
-                    }
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text("接管方式").fontWeight(.medium)
+                VStack(alignment: .leading, spacing: 11) {
+                    panel("接管方式", symbol: "desktopcomputer") {
                         LocalSegments(title: "接管方式", selection: $model.useTUN,
-                                      choices: [(false, model.linked || model.systemProxyActive ? "系统代理" : "本机代理"), (true, "TUN 模式")],
-                                      prominent: true).disabled(model.locked)
+                                      choices: [(false, model.linked || model.systemProxyActive ? "系统代理" : "本机代理"),
+                                                (true, "TUN 模式")], prominent: true).disabled(model.locked)
                         if model.useTUN {
                             Label("TCP · UDP · DNS", systemImage: "network")
                                 .foregroundStyle(XDialPalette.textSecondary).frame(height: 20)
@@ -74,9 +76,7 @@ struct LocalInspector: View {
                             }.frame(height: 20)
                         }
                     }
-                    LocalDivider()
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text("接入方式").fontWeight(.medium)
+                    panel("接入方式", symbol: "arrow.triangle.branch") {
                         LocalSegments(title: "接入方式", selection: $model.mode, choices: modes,
                                       prominent: true).disabled(model.locked)
                         if model.mode == .automatic { automaticStatus }
@@ -86,24 +86,43 @@ struct LocalInspector: View {
                                     Text(choice.name + (choice.vpn ? " · VPN" : " · 无需 VPN")).tag(choice.id)
                                 }
                             }.disabled(model.locked)
-                            Toggle("同时启用 AI 分流", isOn: $model.includeAI).disabled(model.locked)
+                            Toggle("同时启用 AI 分流", isOn: $model.includeAI)
+                                .toggleStyle(.switch).controlSize(.small).disabled(model.locked)
                         }
                     }
                     if model.needsUpstream { upstream }
-                    LocalDivider()
                     localAddress
                 }
-                .font(.system(size: 12)).padding(.horizontal, 15).padding(.vertical, compact ? 10 : 15)
+                .font(.system(size: 12)).padding(.horizontal, 13).padding(.bottom, 12)
             }
-            LocalDivider()
             VStack(alignment: .leading, spacing: 9) {
-                Text(model.proxySummary)
-                    .font(.system(size: 11)).foregroundStyle(XDialPalette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Circle().fill(model.statusColor).frame(width: 7, height: 7)
+                    Text(model.proxySummary)
+                        .font(.system(size: 11)).foregroundStyle(XDialPalette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 LocalPowerButton(model: model)
-            }.padding(.horizontal, 13).padding(.vertical, compact ? 10 : 13)
+            }.padding(.horizontal, 17).padding(.vertical, 13)
+             .background(XDialPalette.surface)
         }
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .onDisappear { reset?.cancel() }
+    }
+
+    private func panel<Content: View>(_ title: String, symbol: String,
+                                      @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            panelTitle(title, symbol: symbol)
+            content()
+        }.padding(14).dashboardCard()
+    }
+
+    private func panelTitle(_ text: String, symbol: String) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: symbol).foregroundStyle(XDialPalette.accent)
+            Text(text)
+        }.font(.system(size: 13, weight: .semibold))
     }
 
     private var automaticStatus: some View {
@@ -149,13 +168,13 @@ struct LocalInspector: View {
             }
         }
         .padding(.horizontal, 10).padding(.bottom, 9).padding(.top, 3)
-        .background(XDialPalette.elevated, in: RoundedRectangle(cornerRadius: 7))
+        .background(XDialPalette.elevated, in: RoundedRectangle(cornerRadius: 11))
     }
 
     private var upstream: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("MyIP 线路").fontWeight(.medium)
+                panelTitle("MyIP 线路", symbol: "network")
                 Spacer()
                 Menu("选择线路") {
                     if model.nodes.count > 1 {
@@ -175,9 +194,7 @@ struct LocalInspector: View {
                 }.menuStyle(.borderlessButton).fixedSize().disabled(model.locked)
             }
             HStack(spacing: 9) {
-                Image(systemName: "network").font(.system(size: 16))
-                    .foregroundStyle(XDialPalette.accent).frame(width: 32, height: 32)
-                    .background(XDialPalette.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
+                DashboardIcon(symbol: "globe", size: 34)
                 VStack(alignment: .leading, spacing: 3) {
                     if let line = model.upstream {
                         let host = "\(line.socksServer):\(String(line.socksPort))"
@@ -189,14 +206,14 @@ struct LocalInspector: View {
                     }
                 }
                 Spacer(minLength: 0)
-            }.padding(9).background(XDialPalette.elevated, in: RoundedRectangle(cornerRadius: 7))
-        }
+            }.padding(9).background(XDialPalette.elevated, in: RoundedRectangle(cornerRadius: 11))
+        }.padding(14).dashboardCard()
     }
 
     private var localAddress: some View {
         VStack(spacing: 9) {
             HStack(spacing: 0) {
-                Text("本机地址").fontWeight(.medium)
+                panelTitle("本机地址", symbol: "link")
                 Spacer()
                 if model.locked || model.linked {
                     Text(model.address).monospacedDigit().textSelection(.enabled)
@@ -209,7 +226,7 @@ struct LocalInspector: View {
                 copyButton("HTTP", scheme: "http")
                 copyButton("SOCKS5h", scheme: "socks5h")
             }
-        }
+        }.padding(14).dashboardCard()
     }
 
     private func copyButton(_ name: String, scheme: String) -> some View {
@@ -225,9 +242,9 @@ struct LocalInspector: View {
             HStack(spacing: 5) {
                 Image(systemName: copied == scheme ? "checkmark" : "doc.on.doc")
                 Text(copied == scheme ? "已复制" : name)
-            }.frame(maxWidth: .infinity).frame(height: 27)
+            }.frame(maxWidth: .infinity).frame(height: 29)
                 .foregroundStyle(XDialPalette.accent)
-                .background(XDialPalette.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                .background(XDialPalette.accent.opacity(0.08), in: Capsule())
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityLabel("复制 \(name)").help("复制 \(scheme)://\(model.address)")
     }

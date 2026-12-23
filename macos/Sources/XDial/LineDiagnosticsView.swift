@@ -66,12 +66,8 @@ struct LineDiagnosticsView: View {
 
 #endif
 
-private var diagnosticDetail: some ShapeStyle {
-    #if XDIAL_LOCAL
-    XDialPalette.textSecondary
-    #else
-    HierarchicalShapeStyle.secondary
-    #endif
+enum ProbeReading: Equatable {
+    case measuring, failed, elapsed(Int)
 }
 
 struct ServiceComparison<Source: LineDiagnosticsSource>: View {
@@ -79,7 +75,7 @@ struct ServiceComparison<Source: LineDiagnosticsSource>: View {
     var dashboardQuery: String? = nil
     @State private var selection = ""
     @State private var job: Task<Void, Never>?
-    @State private var results: [String: String] = [:]
+    @State private var results: [String: ProbeReading] = [:]
 
     private let targets = [
         ("OpenAI", "api.openai.com"),
@@ -102,6 +98,21 @@ struct ServiceComparison<Source: LineDiagnosticsSource>: View {
     private var direct: Line { Line(id: "direct", name: "Direct", type: "direct") }
 
     var body: some View {
+        Group {
+            #if XDIAL_LOCAL
+            DaylightLatency(targets: visibleTargets, choices: choices, selection: $selection, results: results,
+                            busy: job != nil, toggle: { if job != nil { stop() } else { start() } })
+            #else
+            comparison
+            #endif
+        }
+        .onAppear { selection = choices.first(where: { $0.type == "socks" })?.id ?? choices.first?.id ?? "" }
+        .onChange(of: selection) { results.removeAll() }
+        .onDisappear { stop() }
+    }
+
+    #if !XDIAL_LOCAL
+    private var comparison: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Picker(state.tr("对比线路", "Compare"), selection: $selection) {
@@ -122,12 +133,12 @@ struct ServiceComparison<Source: LineDiagnosticsSource>: View {
                     Text(state.tr("HTTPS 目标", "HTTPS host"))
                     Text(state.tr("直连", "Direct"))
                     Text(selected?.name ?? "—").lineLimit(1).truncationMode(.middle)
-                }.font(.caption).foregroundStyle(diagnosticDetail)
+                }.font(.caption).foregroundStyle(.secondary)
                 Divider()
                 ForEach(visibleTargets, id: \.1) { label, host in
                     GridRow {
                         Text(label).fontWeight(.medium)
-                        Text(host).font(.caption).foregroundStyle(diagnosticDetail)
+                        Text(host).font(.caption).foregroundStyle(.secondary)
                             .lineLimit(1).truncationMode(.middle).help(host)
                             .frame(maxWidth: dashboardQuery == nil ? nil : .infinity, alignment: .leading)
                         reading(host, direct.id)
@@ -136,34 +147,34 @@ struct ServiceComparison<Source: LineDiagnosticsSource>: View {
                 }
             }
             .padding(14)
-            #if XDIAL_LOCAL
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(XDialPalette.elevated, in: RoundedRectangle(cornerRadius: 7))
-            #else
             .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 9))
-            #endif
             if visibleTargets.isEmpty {
-                Text(state.tr("未找到匹配的测速目标", "No matching targets")).foregroundStyle(diagnosticDetail)
+                Text(state.tr("未找到匹配的测速目标", "No matching targets")).foregroundStyle(.secondary)
             }
             Text(state.tr(
                 "逐项发送不带账号信息的 HTTPS HEAD 请求，每次最多 5 秒。耗时包括建立连接和等待响应头。收到错误状态码也会计时，不能代表模型可用或生成速度。",
                 "Each HTTPS HEAD request has a 5 s timeout and sends no service credentials. Times include connection and response headers, even for HTTP errors. They do not measure model access or generation speed."
-            )).font(.caption).foregroundStyle(diagnosticDetail).fixedSize(horizontal: false, vertical: true)
+            )).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
-        .onAppear { selection = choices.first(where: { $0.type == "socks" })?.id ?? choices.first?.id ?? "" }
-        .onChange(of: selection) { results.removeAll() }
-        .onDisappear { stop() }
     }
 
     private func reading(_ host: String, _ id: String) -> some View {
-        Text(results[host + "/" + id] ?? "—").monospacedDigit().frame(minWidth: 68, alignment: .leading)
+        let label: String
+        switch results[host + "/" + id] {
+        case .measuring: label = "…"
+        case .failed: label = state.tr("失败", "Failed")
+        case .elapsed(let ms): label = "\(ms) ms"
+        case nil: label = "—"
+        }
+        return Text(label).monospacedDigit().frame(minWidth: 68, alignment: .leading)
     }
+    #endif
 
     private func stop() {
         job?.cancel()
         job = nil
-        results = results.filter { $0.value != "…" }
+        results = results.filter { $0.value != .measuring }
     }
 
     private func start() {
@@ -175,10 +186,10 @@ struct ServiceComparison<Source: LineDiagnosticsSource>: View {
                 for line in lines {
                     guard !Task.isCancelled else { return }
                     let key = host + "/" + line.id
-                    results[key] = "…"
+                    results[key] = .measuring
                     let fact = try? await StandaloneLineLatencyService.probe(line, testURL: "https://\(host)/")
                     guard !Task.isCancelled else { return }
-                    results[key] = fact?.milliseconds.map { "\($0) ms" } ?? state.tr("失败", "Failed")
+                    results[key] = fact?.milliseconds.map(ProbeReading.elapsed) ?? .failed
                 }
             }
             job = nil
@@ -196,6 +207,36 @@ struct ConnectionHistory<Source: LineDiagnosticsSource>: View {
     private var transaction: String? { state.diagnosticTransaction }
 
     var body: some View {
+        Group {
+            #if XDIAL_LOCAL
+            DaylightLog(rows: rows, query: dashboardQuery ?? "", running: transaction != nil, failed: failed,
+                        ruleName: ruleName, lineName: lineName, result: result)
+            #else
+            history
+            #endif
+        }
+        .task(id: transaction) {
+            rows = []
+            failed = false
+            guard let transaction else { return }
+            while !Task.isCancelled {
+                do {
+                    let snapshot = try await state.diagnosticConnections(transactionID: transaction, enabled: true)
+                    if Task.isCancelled { break }
+                    failed = false
+                    rows = snapshot
+                } catch {
+                    if Task.isCancelled { break }
+                    failed = true
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
+            _ = try? await state.diagnosticConnections(transactionID: transaction, enabled: false)
+        }
+    }
+
+    #if !XDIAL_LOCAL
+    private var history: some View {
         VStack(alignment: .leading, spacing: 10) {
             if dashboardQuery == nil {
                 SettingsSearchField(state.tr("筛选域名或 IP", "Filter host or IP"), text: $filter)
@@ -240,27 +281,10 @@ struct ConnectionHistory<Source: LineDiagnosticsSource>: View {
             Text(state.tr(
                 "仅在此页打开时记录最近 40 条，离开后清空。规则编号来自 sing-box。TCP 显示建连耗时，UDP 仅显示路由。线路组显示路由时的选中成员。",
                 "Only the last 40 entries are kept while this view is open. Rule numbers come from sing-box. TCP shows dial time, UDP shows routing only. Groups show the selection at routing time."
-            )).font(.caption).foregroundStyle(diagnosticDetail)
-        }
-        .task(id: transaction) {
-            rows = []
-            failed = false
-            guard let transaction else { return }
-            while !Task.isCancelled {
-                do {
-                    let snapshot = try await state.diagnosticConnections(transactionID: transaction, enabled: true)
-                    if Task.isCancelled { break }
-                    failed = false
-                    rows = snapshot
-                } catch {
-                    if Task.isCancelled { break }
-                    failed = true
-                }
-                try? await Task.sleep(for: .seconds(1))
-            }
-            _ = try? await state.diagnosticConnections(transactionID: transaction, enabled: false)
+            )).font(.caption).foregroundStyle(.secondary)
         }
     }
+    #endif
 
     private func lineName(_ tag: String) -> String {
         if tag == "direct" { return state.tr("直连", "Direct") }

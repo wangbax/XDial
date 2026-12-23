@@ -39,7 +39,6 @@ struct LocalProxyView: View {
     @FocusState private var searching: Bool
     @Environment(\.colorScheme) private var systemScheme
     @AppStorage("dashboardShowStats") private var stats = true
-    @AppStorage("dashboardShowControls") private var controls = true
     @AppStorage("dashboardAppearance") private var appearance = "light"
 
     private var scheme: ColorScheme? {
@@ -51,10 +50,9 @@ struct LocalProxyView: View {
     }
 
     private var sampling: Bool { section == .home || stats }
-    private var inspectorOpen: Bool { section == .home ? showingPanel : controls }
 
     private func toggleInspector() {
-        if section == .home { showingPanel.toggle() } else { controls.toggle() }
+        showingPanel.toggle()
     }
 
     var body: some View {
@@ -62,48 +60,43 @@ struct LocalProxyView: View {
             navigation
             VStack(spacing: 0) {
                 titleBar
-                if let message = model.message {
+                if !showingPanel, let message = model.message {
                     HStack {
                         Label(message, systemImage: "exclamationmark.triangle.fill")
                             .font(.callout).foregroundStyle(XDialPalette.warning)
                             .textSelection(.enabled).lineLimit(3).help(message)
                         Spacer()
                         LocalIconButton(symbol: "xmark", label: "关闭提示") { model.message = nil }
-                    }.padding(.horizontal, 12).padding(.vertical, 4).localSurface().padding(.bottom, 8)
+                    }.padding(.horizontal, 12).padding(.vertical, 4).dashboardCard().padding(.bottom, 8)
                 }
                 if section == .home {
                     DaylightOverview(model: model, traffic: traffic, now: now,
                                      showRules: { section = .routes }, showControls: { showingPanel = true })
                 } else {
-                    if stats { LocalOverview(model: model, traffic: traffic, now: now).padding(.bottom, 8) }
-                    HStack(alignment: .top, spacing: 0) {
-                        content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        if controls {
-                            Rectangle().fill(XDialPalette.divider).frame(width: 1)
-                            LocalInspector(model: model, adding: $adding).frame(width: 282)
-                        }
+                    if stats {
+                        TrafficStrip(traffic: traffic).frame(height: 66).dashboardCard().padding(.bottom, 14)
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .localSurface()
+                    content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     footer
                 }
             }
-            .padding(.horizontal, section == .home ? 24 : 12)
+            .frame(maxWidth: 1110).padding(.horizontal, 24)
+            .frame(maxWidth: .infinity)
         }
         .frame(minWidth: 860, minHeight: 566)
         .background(LinearGradient(colors: [XDialPalette.elevated, XDialPalette.canvas],
                                    startPoint: .top, endPoint: .bottom))
         .accessibilityHidden(showingPanel)
         .overlay {
-            if section == .home && showingPanel {
+            if showingPanel {
                 ZStack(alignment: .trailing) {
                     XDialPalette.textPrimary.opacity(0.09).contentShape(Rectangle())
                         .onTapGesture { showingPanel = false }
                     LocalInspector(model: model, adding: $adding, dismiss: { showingPanel = false })
-                        .frame(width: 320)
+                        .frame(width: 376)
                         .background {
                             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(XDialPalette.surface)
+                                .fill(XDialPalette.canvas)
                                 .shadow(color: XDialPalette.textPrimary.opacity(0.09), radius: 15, y: 4)
                         }
                         .padding(12)
@@ -126,6 +119,7 @@ struct LocalProxyView: View {
         .onChange(of: section) { _, _ in query = ""; showingPanel = false }
         .background {
             Button("搜索") {
+                showingPanel = false
                 if section == .home { section = .routes }
                 searching = true
             }.keyboardShortcut("f").hidden()
@@ -153,7 +147,7 @@ struct LocalProxyView: View {
             }
             Spacer()
             RailButton(symbol: "slider.horizontal.3", title: "控制", label: "网络控制",
-                       active: inspectorOpen, action: toggleInspector)
+                       active: showingPanel, action: toggleInspector)
                 .padding(.bottom, 22)
         }
         .frame(width: 80)
@@ -187,11 +181,11 @@ struct LocalProxyView: View {
                     LocalIconButton(symbol: "arrow.clockwise", label: "重新检测出口") { model.requestSurvey() }
                 }
             } else {
-                Text(section.rawValue).font(.system(size: 16, weight: .semibold))
+                Text(section.rawValue).font(.system(size: 18, weight: .bold))
                 Spacer(minLength: 0)
                 search
                 Spacer(minLength: 0)
-                if !controls { LocalPowerButton(model: model, compact: true) }
+                LocalPowerButton(model: model, compact: true)
                 LocalIconButton(symbol: "chart.xyaxis.line", label: stats ? "隐藏流量概览" : "显示流量概览",
                                 active: stats) { stats.toggle() }
             }
@@ -208,9 +202,9 @@ struct LocalProxyView: View {
                 pinned.toggle()
                 setPinned(pinned)
             }
-            LocalIconButton(symbol: "sidebar.right", label: inspectorOpen ? "隐藏网络控制" : "显示网络控制",
-                            active: inspectorOpen, action: toggleInspector)
-        }.frame(height: section == .home ? 58 : 51)
+            LocalIconButton(symbol: "sidebar.right", label: showingPanel ? "隐藏网络控制" : "显示网络控制",
+                            active: showingPanel, action: toggleInspector)
+        }.frame(height: 58)
     }
 
     private var search: some View {
@@ -231,10 +225,10 @@ struct LocalProxyView: View {
             .buttonStyle(.plain).foregroundStyle(XDialPalette.textSecondary)
             .accessibilityLabel(query.isEmpty ? "搜索" : "清空搜索")
         }
-        .font(.system(size: 12)).padding(.horizontal, 9).frame(width: 288, height: 27)
-        .background(XDialPalette.surface, in: RoundedRectangle(cornerRadius: 6))
+        .font(.system(size: 12)).padding(.horizontal, 12).frame(minWidth: 192, idealWidth: 284, maxWidth: 310).frame(height: 32)
+        .background(XDialPalette.surface, in: Capsule())
         .overlay {
-            RoundedRectangle(cornerRadius: 6)
+            Capsule()
                 .strokeBorder(searching ? XDialPalette.accent : XDialPalette.divider)
         }
     }
@@ -243,15 +237,11 @@ struct LocalProxyView: View {
         switch section {
         case .home: EmptyView()
         case .routes:
-            LocalRoutes(model: model, query: query)
+            LocalRoutes(model: model, query: query, showControls: { showingPanel = true })
         case .latency:
-            ScrollView {
-                ServiceComparison(state: model, dashboardQuery: query)
-                    .id(model.selectedID)
-                    .buttonStyle(LocalActionStyle()).padding(15)
-            }
+            ServiceComparison(state: model, dashboardQuery: query).id(model.selectedID)
         case .log:
-            ConnectionHistory(state: model, dashboardQuery: query).padding(12)
+            ConnectionHistory(state: model, dashboardQuery: query)
         }
     }
 
@@ -265,14 +255,14 @@ struct LocalProxyView: View {
                 Circle().fill(model.statusColor).frame(width: 6, height: 6)
                 Text(model.statusTitle)
             }.help(model.proxySummary)
-            if model.running && stats {
-                Label("每秒刷新", systemImage: "arrow.triangle.2.circlepath")
+            if stats, let start = model.startedAt {
+                let sum = LocalTraffic.quantity(Double(traffic.totals.downloadBytes) + Double(traffic.totals.uploadBytes))
+                Label("\(sum.value) \(sum.unit)", systemImage: "arrow.up.arrow.down")
+                Label(LocalTraffic.clock(now.timeIntervalSince(start)), systemImage: "clock").monospacedDigit()
             }
-            Text("⌘F 搜索")
-            Text("⌘W 关闭面板")
         }
         .font(.system(size: 11)).foregroundStyle(XDialPalette.textSecondary)
-        .padding(.horizontal, 6).frame(height: 28)
+        .padding(.horizontal, 6).frame(height: 38)
     }
 }
 
@@ -300,6 +290,34 @@ private struct RailButton: View {
     }
 }
 
+private struct FormHeader: View {
+    let symbol: String
+    let title: String
+    let subtitle: String
+
+    var body: some View {
+        HStack(spacing: 12) {
+            DashboardIcon(symbol: symbol, size: 42)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 17, weight: .bold))
+                Text(subtitle).font(.system(size: 12)).foregroundStyle(XDialPalette.textSecondary)
+            }
+        }
+    }
+}
+
+private struct FormRow<Field: View>: View {
+    let name: String
+    @ViewBuilder let field: () -> Field
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Text(name).frame(width: 68, alignment: .leading).foregroundStyle(XDialPalette.textSecondary)
+            field().textFieldStyle(.plain).labelsHidden().accessibilityLabel(name)
+        }.font(.system(size: 13)).frame(height: 42)
+    }
+}
+
 private struct VPNLogin: View {
     @ObservedObject var model: LocalProxyModel
     @State private var username = ""
@@ -307,28 +325,27 @@ private struct VPNLogin: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label("连接公司 VPN", systemImage: "lock.shield").font(.title3.bold())
-            Text(model.loginScenario?.name ?? "").foregroundStyle(XDialPalette.textSecondary)
-            Form {
-                TextField("公司账号", text: $username)
-                SecureField("密码", text: $password)
-            }
-            Text(model.mode == .automatic ?
+            FormHeader(symbol: "lock.shield", title: "连接公司 VPN", subtitle: model.loginScenario?.name ?? "公司网络")
+            VStack(spacing: 0) {
+                FormRow(name: "公司账号") { TextField("公司账号", text: $username, prompt: Text("输入公司账号")) }
+                LocalDivider()
+                FormRow(name: "密码") { SecureField("密码", text: $password, prompt: Text("输入密码")) }
+            }.padding(.horizontal, 18).padding(.vertical, 4).dashboardCard()
+            DashboardNote(text: model.mode == .automatic ?
                  "仅在本次运行会话内用于公司 VPN 自动切换，停止后清除。连接后，本机其他进程也可通过此端口访问公司网络。" :
                  "仅用于本次 VPN 连接。连接后，本机其他进程也可以通过此端口访问公司网络。")
-                .font(.caption).foregroundStyle(XDialPalette.textSecondary).fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
-                Button("取消") { model.showVPNLogin = false }.keyboardShortcut(.cancelAction)
+                Button("取消") { model.showVPNLogin = false }.buttonStyle(LocalActionStyle()).keyboardShortcut(.cancelAction)
                 Button("连接") {
                     model.connect(username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
                     password = ""
                 }
-                .keyboardShortcut(.defaultAction)
+                .buttonStyle(LocalActionStyle(prominent: true)).keyboardShortcut(.defaultAction)
                 .disabled(username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
             }
         }
-        .padding(22).frame(width: 420)
+        .padding(24).frame(width: 460)
         .background(XDialPalette.canvas)
         .tint(XDialPalette.accent)
     }
@@ -345,27 +362,30 @@ private struct ManualNode: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("添加 SOCKS5 上游").font(.title3.bold())
-            Form {
-                TextField("服务器", text: $server, prompt: Text("域名或 IP 地址"))
-                TextField("端口", text: $port)
-                TextField("用户名", text: $username, prompt: Text("可选"))
-                SecureField("密码", text: $password, prompt: Text("可选"))
-            }
+            FormHeader(symbol: "network", title: "添加 SOCKS5 上游", subtitle: "MyIP 代理线路")
+            VStack(spacing: 0) {
+                FormRow(name: "服务器") { TextField("服务器", text: $server, prompt: Text("域名或 IP 地址")) }
+                LocalDivider()
+                FormRow(name: "端口") { TextField("端口", text: $port) }
+                LocalDivider()
+                FormRow(name: "用户名") { TextField("用户名", text: $username, prompt: Text("可选")) }
+                LocalDivider()
+                FormRow(name: "密码") { SecureField("密码", text: $password, prompt: Text("可选")) }
+            }.padding(.horizontal, 18).padding(.vertical, 4).dashboardCard()
             Text(invalid ? "请检查地址和端口。用户名和密码需同时填写或同时留空。" : "仅本次运行有效，退出后需重新添加。")
                 .foregroundStyle(invalid ? XDialPalette.danger : XDialPalette.textSecondary).font(.caption)
             HStack {
                 Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("取消") { dismiss() }.buttonStyle(LocalActionStyle()).keyboardShortcut(.cancelAction)
                 Button("使用线路") {
                     let node = Line(id: "manual", name: "SOCKS5", type: "socks",
                                     socksServer: server.trimmingCharacters(in: .whitespacesAndNewlines),
                                     socksPort: Int(port) ?? 0, socksUsername: username, socksPassword: password)
                     if model.install([node], source: "手动添加") { dismiss() } else { invalid = true }
-                }.keyboardShortcut(.defaultAction)
+                }.buttonStyle(LocalActionStyle(prominent: true)).keyboardShortcut(.defaultAction)
             }
         }
-        .padding(22).frame(width: 420)
+        .padding(24).frame(width: 460)
         .background(XDialPalette.canvas)
         .tint(XDialPalette.accent)
     }
