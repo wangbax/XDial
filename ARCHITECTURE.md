@@ -157,6 +157,31 @@ Home DERP 重选是显式维护能力，不是连接准备条件。
 
 ### 3.3 AnyConnect（D30）
 
+各宿主在准备线路前通过 `SetClientIdentity` 提供运行系统、版本与设备类别。Go 核心独立记录
+构建目标和架构。公共 `DeviceType` 使用 `desktop`、`phone`、`tablet`、`tv`、`watch`、`car`、
+`xr` 和 `unknown`。例如 Mac 与 PC 都是 `desktop`，Apple TV 与 Android TV 都是 `tv`。
+AnyConnect 单独映射网关标签（如 Apple TV 为 `AppleTV`，Android TV 为 `TV`）。
+Linux 后台服务和 Windows Wintun 独立认证入口上报桌面身份，设备类别映射为 `PC`。
+Windows Service 当前只负责控制面，待接入实际拨号时再初始化客户端身份。
+沿用构建时注入的应用版本，未注入时省略版本号，不用提交哈希代替。
+共享核心和 Windows 实验端从 `core/engine/anyconnect_identity.go` 取兼容客户端名与默认版本，
+与 XDial 应用版本分开。AnyConnect 认证与 CONNECT 共用同一份身份：
+UA 采用 `AnyConnect XDial/<应用版本> (<运行系统>)`，未知系统省略括号。构建目标和架构保留在
+身份模型中，兼容版本仅用于认证 XML。按 ocserv 的 63 字节存储限制，版本缺失、非法或使 UA 超长时，
+整体省略 `/<应用版本>`，保留已识别的系统名。`X-AnyConnect-Identifier-DeviceType` 和 XML
+里的设备类型使用预定义的设备类别，不新增具体硬件型号或 PlatformVersion 请求头。
+
+`X-AnyConnect-Identifier-Platform` 默认省略。只有核心或 libbox 的调用方显式调用
+`SetAnyConnectPlatformHeader(true)` 且平台已识别时才发送。CLI 只在环境变量
+`XDIAL_ANYCONNECT_PLATFORM_HEADER=1` 时启用。图形客户端不展示开关，也不读取旧偏好或扩展启动参数。
+此策略仅在进程内生效，不写入 Profile，不同步。
+连接时读取一次开关，认证 POST 和 CONNECT 使用同一策略。策略变化后重新认证，
+不复用另一策略下的 SessionToken。开关本身不触发重连。
+
+开启后，`apple-ios`（含 iPad）和 `android`（含 Android TV）会触发 ocserv 的移动端策略；`apple-tvos` 与
+`openharmony` 为 XDial 使用的独立标识。即使鸿蒙核心以 android/arm64 构建，宿主也应上报
+`OpenHarmony`。这些字段仅供协议兼容和诊断，不能证明设备身份。
+
 sslcon 是进程级单例；active Scenario 的有效依赖中至多有一条 AnyConnect Line，多条直接生成失败。
 同配置的运行能力可以被新旧 Box 共享，认证与恢复由 Line 自己持有，不因 Scenario 切换重做。
 不同配置的单例不能并发准备：Switch 候选拒绝后，宿主断开旧连接并完整连接目标场景，
@@ -209,6 +234,11 @@ AnyConnect 数据面（`VPNBridge` + `vpn` outbound）在 UDP 路径上按关联
 拆分的 mixed 分支不生成 DNS 规则，也不截断后续明确的域名分支。
 需要地址才能分类的 IP 规则可先采用 Underlay 解析；未命中后，默认分支仍按 Scenario 默认
 Line 重新解析，不把分类答案或其他解析视角的缓存带入最终出口。
+默认 Line 不是 Direct、且场景把下载的纯 IP 规则绑到 Direct 时，没有域名规则的名字先问 Underlay：
+答案属于这些 IP 规则就直接采用，不再询问默认 Line；其余答案丢弃，由默认 Line 重新解析。
+判断按绑定顺序进行，与路由一致：地址先被其他 Line 的 IP 规则命中时，同样由默认 Line 重新解析；
+Direct 不可用的地址族返回空，不转问默认 Line。标记 no-resolve 的规则不触发这次查询。
+HTTPS / SVCB 记录没有可分类的地址，对这些名字返回空，由 A / AAAA 决定归属。
 Application binding 的 `auth_user` 归属同样贯穿 DNS 与 route resolve。
 
 ### 4.2 Direct 原生解析

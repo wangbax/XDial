@@ -10,6 +10,8 @@ export interface Request {
   request: string;
   ticket?: string;
   selection?: number;
+  probe?: boolean;
+  egress?: string;
   epoch?: number;
 }
 
@@ -21,9 +23,13 @@ export class Scenarios {
 export interface Snapshot extends Request {
   scenarios: Scenarios;
   notice: string;
+  reconnect?: number;
   phase: string;
   epoch: number;
   network: string;
+  sampledAt: number;
+  connectedAt: number;
+  outages?: number;
   upload: number;
   download: number;
 }

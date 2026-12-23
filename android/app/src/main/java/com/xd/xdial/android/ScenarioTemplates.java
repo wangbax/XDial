@@ -1,9 +1,13 @@
 package com.xd.xdial.android;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayDeque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import org.json.*;
 import libbox.Libbox;
 
@@ -79,6 +83,18 @@ final class ScenarioTemplates {
   for(int index=0;index<rules.length();index++)if(id.equals(rules.getJSONObject(index).optString("id")))return;
   rules.put(new JSONObject().put("id",id).put("name",name).put("enabled",true).put("type","manual").put("cidrs",new JSONArray().put(cidr)));
  }
+ private static final Pattern NOT_CHINA=Pattern.compile("(!|not-?|non-?)(cn|china)"),CHINA=Pattern.compile("(^|[^a-z])(cn|china|chnroutes?\\d*)([^a-z]|$)");
+ /** Whether a remote rule lists Chinese sites or IPs, judged by the file name in
+  * its URL. An inverted rule matches everything else. RuleSet.isChinaList on iOS / tvOS applies the same rule. */
+ static boolean isChinaList(JSONObject rule){
+  if(!rule.optString("type").equals("url")||rule.optBoolean("invert"))return false;
+  String path;
+  // Decoded, so that geolocation-%21cn.srs reads as !cn.
+  try{path=new URI(rule.optString("url")).getPath();}catch(URISyntaxException invalid){return false;}
+  if(path==null)return false;
+  String name=path.substring(path.lastIndexOf('/')+1).toLowerCase(Locale.ROOT);
+  return !NOT_CHINA.matcher(name).find()&&CHINA.matcher(name).find();
+ }
  JSONObject create(Kind kind,String name)throws Exception{
   if(!available(kind))throw new IllegalStateException("Template unavailable");
   JSONObject next=new JSONObject(profile.toString());JSONArray rules=next.optJSONArray("rule_sets");
@@ -86,24 +102,40 @@ final class ScenarioTemplates {
   ensureTest(rules,DIRECT_TEST,"连接验收 · Direct","1.0.0.1/32");ensureTest(rules,OUTBOUND_TEST,"连接验收 · 非 Direct 出口","1.1.1.1/32");
   JSONObject create=new JSONObject().put("action","create").put("name",name).put("line_id",direct);
   next=new JSONObject(Libbox.editScenario(next.toString(),create.toString()));
-  JSONArray scenes=next.getJSONArray("scenarios");scenes.getJSONObject(scenes.length()-1).put("bindings",bindings(kind,rules));return next;
+  JSONArray scenes=next.getJSONArray("scenarios");JSONObject scene=scenes.getJSONObject(scenes.length()-1).put("bindings",bindings(kind,rules));
+  scene.put("default_line_id",defaultLine(kind,rules));return next;
+ }
+ private static boolean domestic(Kind kind){return kind==Kind.DOMESTIC||kind==Kind.DOMESTIC_SS;}
+ private String exit(Kind kind){return kind==Kind.DOMESTIC_SS?proxy:vpn;}
+ /** With China lists bound to Direct, everything else leaves through the exit. */
+ String defaultLine(Kind kind,JSONArray rules)throws JSONException{return domestic(kind)&&hasChinaList(rules)&&publicEgress(exit(kind))?exit(kind):direct;}
+ /** A Tailscale line reaches the Internet only through an exit node. */
+ private boolean publicEgress(String id){
+  JSONObject line=lines.get(id);return line==null||!line.optString("type").equals("tailscale")||!line.optString("tailscale_exit_node").trim().isEmpty();
+ }
+ private static boolean hasChinaList(JSONArray rules)throws JSONException{
+  for(int index=0;index<rules.length();index++){JSONObject rule=rules.getJSONObject(index);if(rule.optBoolean("enabled")&&isChinaList(rule))return true;}
+  return false;
  }
  JSONArray bindings(Kind kind,JSONArray rules)throws JSONException{
   JSONArray result=new JSONArray().put(binding(DIRECT_TEST,direct));if(kind==Kind.BLANK)return result;
-  String remote="";JSONArray ordinary=new JSONArray();
+  boolean china=hasChinaList(rules);JSONArray ordinary=new JSONArray(),remote=new JSONArray();
   for(int index=0;index<rules.length();index++){
    JSONObject rule=rules.getJSONObject(index);String id=rule.optString("id");
    if(!rule.optBoolean("enabled")||id.equals(DIRECT_TEST)||id.equals(OUTBOUND_TEST))continue;
    if(rule.optString("type").equals("manual"))ordinary.put(binding(id,vpn));
-   else if(remote.isEmpty()&&rule.optString("type").equals("url"))remote=id;
+   // Without a China list, only the first remote rule is used, as the list of sites needing the exit.
+   else if(domestic(kind)&&rule.optString("type").equals("url")&&(china||remote.length()==0))remote.put(binding(id,isChinaList(rule)?direct:exit(kind)));
   }
-  if(kind!=Kind.OVERSEAS&&!remote.isEmpty())ordinary.put(binding(remote,kind==Kind.DOMESTIC_SS?proxy:vpn));
-  // The outbound acceptance rule follows the first ordinary exit that can carry it.
+  for(int index=0;index<remote.length();index++)ordinary.put(remote.getJSONObject(index));
+  // The outbound acceptance rule follows the first ordinary exit that can carry it, then the default.
+  String outbound=defaultLine(kind,rules);
   for(int index=0;index<ordinary.length();index++){
-   String target=ordinary.getJSONObject(index).getString("line_id");JSONObject line=lines.get(target);
-   if(line!=null&&line.optString("type").equals("tailscale")&&line.optString("tailscale_exit_node").trim().isEmpty())continue;
-   result.put(binding(OUTBOUND_TEST,target));break;
+   String target=ordinary.getJSONObject(index).getString("line_id");
+   if(target.equals(direct)||!publicEgress(target))continue;
+   outbound=target;break;
   }
+  if(!outbound.equals(direct))result.put(binding(OUTBOUND_TEST,outbound));
   for(int index=0;index<ordinary.length();index++){result.put(ordinary.getJSONObject(index));}return result;
  }
 }

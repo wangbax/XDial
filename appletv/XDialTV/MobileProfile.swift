@@ -377,36 +377,60 @@ extension Profile {
         )
     }
 
-    static func templateDomestic(ruleSetIDs: [String], remoteRuleSetID: String, vpnLineID: String, directLineID: String) -> Scenario {
-        var bindings = connectivityBindings(outboundLineID: vpnLineID, directLineID: directLineID)
-            + ruleSetIDs.filter { id in
-                id != RuleSet.connectivityDirectID && id != RuleSet.connectivityAnyConnectID
-            }.map { RuleBinding(ruleSetID: $0, lineID: vpnLineID) }
-        if !remoteRuleSetID.isEmpty {
-            bindings.append(RuleBinding(ruleSetID: remoteRuleSetID, lineID: vpnLineID))
-        }
-        return Scenario(
-            id: UUID().uuidString,
-            name: "国内",
-            bindings: bindings,
-            defaultLineID: directLineID
+    /// 远程规则里有国内名单时，国内名单直连，其余流量走 VPN；没有时，第一条远程规则
+    /// 视为要走 VPN 的名单，其余直连。
+    static func templateDomestic(ruleSetIDs: [String], remoteRuleSets: [RuleSet], vpnLineID: String, directLineID: String) -> Scenario {
+        domesticScenario(
+            name: "国内", ruleSetIDs: ruleSetIDs, remoteRuleSets: remoteRuleSets,
+            vpnLineID: vpnLineID, outboundLineID: vpnLineID, directLineID: directLineID
         )
     }
 
-    static func templateDomesticSS(ruleSetIDs: [String], remoteRuleSetID: String, vpnLineID: String, ssLineID: String, directLineID: String) -> Scenario {
-        var bindings = connectivityBindings(outboundLineID: ssLineID, directLineID: directLineID)
+    static func templateDomesticSS(ruleSetIDs: [String], remoteRuleSets: [RuleSet], vpnLineID: String, ssLineID: String, directLineID: String) -> Scenario {
+        domesticScenario(
+            name: "国内+SS", ruleSetIDs: ruleSetIDs, remoteRuleSets: remoteRuleSets,
+            vpnLineID: vpnLineID, outboundLineID: ssLineID, directLineID: directLineID
+        )
+    }
+
+    private static func domesticScenario(
+        name: String,
+        ruleSetIDs: [String],
+        remoteRuleSets: [RuleSet],
+        vpnLineID: String,
+        outboundLineID: String,
+        directLineID: String
+    ) -> Scenario {
+        var bindings = connectivityBindings(outboundLineID: outboundLineID, directLineID: directLineID)
             + ruleSetIDs.filter { id in
                 id != RuleSet.connectivityDirectID && id != RuleSet.connectivityAnyConnectID
             }.map { RuleBinding(ruleSetID: $0, lineID: vpnLineID) }
-        if !remoteRuleSetID.isEmpty {
-            bindings.append(RuleBinding(ruleSetID: remoteRuleSetID, lineID: ssLineID))
+        let hasChinaList = remoteRuleSets.contains(where: \.isChinaList)
+        if hasChinaList {
+            bindings += remoteRuleSets.map {
+                RuleBinding(ruleSetID: $0.id, lineID: $0.isChinaList ? directLineID : outboundLineID)
+            }
+        } else if let remote = remoteRuleSets.first {
+            bindings.append(RuleBinding(ruleSetID: remote.id, lineID: outboundLineID))
         }
         return Scenario(
             id: UUID().uuidString,
-            name: "国内+SS",
+            name: name,
             bindings: bindings,
-            defaultLineID: directLineID
+            defaultLineID: hasChinaList ? outboundLineID : directLineID
         )
+    }
+}
+
+extension RuleSet {
+    /// 远程规则是不是国内域名或国内 IP 名单，按地址里的文件名判断，例如 geosite-cn.srs、
+    /// cn.srs、china_ip_list.txt。`!cn` 一类的文件，或取反的规则，匹配的是国内以外。
+    /// 安卓的 ScenarioTemplates.isChinaList 使用同一规则。
+    var isChinaList: Bool {
+        guard type == "url", !invert, let path = URLComponents(string: url)?.path else { return false }
+        let name = (path as NSString).lastPathComponent.lowercased()
+        guard name.range(of: "(!|not-?|non-?)(cn|china)", options: .regularExpression) == nil else { return false }
+        return name.range(of: "(^|[^a-z])(cn|china|chnroutes?\\d*)([^a-z]|$)", options: .regularExpression) != nil
     }
 }
 

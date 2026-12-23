@@ -61,7 +61,7 @@ swiftc -O -target "$(uname -m)-apple-macos15.0" -D XDIAL_LOCAL \
     -framework SystemConfiguration -framework IOKit -framework Network \
     -lresolv -lz -lc++ \
     macos/Shared/{JSONValue,ProviderDiagnosticsIPC,LineAddressFamily,NetworkEpochSwitchCoordinator}.swift \
-    apple/Home/ScenarioSelectionPolicy.swift \
+    apple/ClientIdentity.swift apple/Home/ScenarioSelectionPolicy.swift \
     macos/Sources/XDial/{Models,XDialPalette,XDialBrandPalette,RotaryDial}.swift \
     macos/Sources/XDial/{ApplicationLaunchPolicy,SettingsDockProxyProtocol,SettingsDockProxyCoordinator}.swift \
     macos/Sources/XDial/{StandaloneLineLatencyService,SettingsSearchField,LineDiagnosticsView}.swift \
