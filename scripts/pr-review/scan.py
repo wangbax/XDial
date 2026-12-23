@@ -2491,12 +2491,20 @@ def requires_manual_review(path: str) -> bool:
     )
 
 
-# Project files mix ordinary build settings with the signing identity and the
-# entitlements, which can sit on lines that never mention a keyword themselves.
-SIGNING_FILE_SUFFIXES = ("project.yml", "store.yml", ".xcconfig", ".pbxproj")
+# Project and build files mix ordinary build settings with the signing identity, the package
+# identity and the permissions, which can sit on lines that never mention a keyword themselves.
+# This covers every platform's project files; ordinary build settings stay open to delegation.
+SIGNING_FILE_SUFFIXES = (
+    "project.yml", "store.yml", ".xcconfig", ".pbxproj", "info.plist",
+    "build.gradle", "build.gradle.kts", "gradle.properties", "androidmanifest.xml",
+    "build-profile.json5", ".nsi",
+)
 SIGNING_LINE_RE = re.compile(
-    r"code_?sign|team|provisioning|entitlement|capabilit|bundle_?id|application-groups|"
-    r"keychain-access|networkextension|com\.apple\.|app_?group|keychain_?group",
+    r"code_?sign|team|provisioning|entitlement|capabilit|bundle_?(?:id|name)|application-groups|"
+    r"keychain-access|networkextension|com\.apple\.|app_?group|keychain_?group|"
+    r"application_?id|namespace|signing_?config|key_?store|store_?(?:file|password)|key_?(?:alias|password)|"
+    r"shared_?user_?id|package\s*=|uses-permission|<permission|thumbprint|signtool|publisher|certificate|"
+    r"certpath|profile\s*[\"']?\s*[:=]",
     re.IGNORECASE,
 )
 

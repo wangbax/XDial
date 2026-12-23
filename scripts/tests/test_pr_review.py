@@ -736,6 +736,20 @@ class DelegatedDecisionTests(TestCase):
              project("", ""), "signing identity"),
             ("added with signing", [{"filename": "macos/store.yml", "status": "added"}],
              {"macos/store.yml": ("", "    CODE_SIGN_IDENTITY: X\n")}, "signing identity"),
+            ("android package", [{"filename": "android/app/build.gradle", "status": "modified"}],
+             {"android/app/build.gradle": ('    applicationId "com.xd.a"\n', '    applicationId "com.xd.b"\n')},
+             "signing identity"),
+            ("android signing", [{"filename": "android/app/build.gradle", "status": "modified"}],
+             {"android/app/build.gradle": ("signingConfigs {\n    release {\n        storeFile file('a')\n    }\n}\n",
+                                           "signingConfigs {\n    release {\n        storeFile file('b')\n    }\n}\n")},
+             "signing identity"),
+            ("android permission", [{"filename": "android/app/src/main/AndroidManifest.xml", "status": "modified"}],
+             {"android/app/src/main/AndroidManifest.xml": (
+                 '<uses-permission android:name="A"/>\n', '<uses-permission android:name="A"/>\n<uses-permission android:name="B"/>\n')},
+             "signing identity"),
+            ("harmony bundle", [{"filename": "harmony/app/build-profile.json5", "status": "modified"}],
+             {"harmony/app/build-profile.json5": ('"bundleName": "com.a"\n', '"bundleName": "com.b"\n')},
+             "signing identity"),
             ("unreadable", [{"filename": "ios/project.yml", "status": "modified"}],
              {"ios/project.yml": ("x", None)}, "cannot read"),
         ):
@@ -748,6 +762,11 @@ class DelegatedDecisionTests(TestCase):
                            "sources:\n  - A.swift\n  - B.swift\n" + nested + "    - packet-tunnel-provider\n")
         self.assertEqual(self._approve(_make_pr(pushed_at=self.OLD), posted=[],
                                        entries=[{"filename": "ios/project.yml", "status": "modified"}], files=ok_files), 0)
+        gradle = "android/app/build.gradle"
+        ok_gradle = {gradle: ('android {\n    applicationId "com.xd.a"\n    minSdk 26\n}\ndependencies { x }\n',
+                              'android {\n    applicationId "com.xd.a"\n    minSdk 28\n}\ndependencies { x; y }\n')}
+        self.assertEqual(self._approve(_make_pr(pushed_at=self.OLD), posted=[],
+                                       entries=[{"filename": gradle, "status": "modified"}], files=ok_gradle), 0)
         for kind, extra in (("bug", []), ("aligned", []), ("product", ["--maintainer-confirmed"])):
             with self.subTest(kind=kind), self.assertRaisesRegex(scan.CommandError, "only applies"):
                 self._approve(_make_pr(pushed_at=self.OLD), *extra, kind=kind)
