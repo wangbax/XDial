@@ -230,6 +230,9 @@ AnyConnect 数据面（`VPNBridge` + `vpn` outbound）在 UDP 路径上按关联
 拆分的 mixed 分支不生成 DNS 规则，也不截断后续明确的域名分支。
 需要地址才能分类的 IP 规则可先采用 Underlay 解析；未命中后，默认分支仍按 Scenario 默认
 Line 重新解析，不把分类答案或其他解析视角的缓存带入最终出口。
+默认 Line 不是 Direct、且场景把下载的纯 IP 规则绑到 Direct 时，没有域名规则的名字先问 Underlay：
+答案属于这些 IP 规则就直接采用，不再询问默认 Line；其余答案丢弃，由默认 Line 重新解析。
+HTTPS / SVCB 记录没有可分类的地址，对这些名字返回空，由 A / AAAA 决定归属。
 Application binding 的 `auth_user` 归属同样贯穿 DNS 与 route resolve。
 
 ### 4.2 Direct 原生解析

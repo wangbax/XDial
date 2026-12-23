@@ -1392,25 +1392,31 @@ func TestGenerateNEScenarioSplitsDirectAndAnyConnectDNSWithIPv4OnlyVPN(t *testin
 	if appleCfg.DNS["independent_cache"] != true {
 		t.Fatalf("Apple NE DNS must enable independent_cache")
 	}
-	appleRules := appleCfg.DNS["rules"].([]interface{})
-	if len(appleRules) != 3 {
-		t.Fatalf("expected intranet + cn-domains + default ipv4_only rules, got %v", appleRules)
+	// The CN IP list makes the default ask the Underlay first; sing-box then
+	// rejects rule-level strategy, so IPv4-only becomes explicit empty answers.
+	wantRules := []map[string]interface{}{
+		{"domain_suffix": []interface{}{"corp.example.com"}, "query_type": []interface{}{"AAAA", "HTTPS", "SVCB"}, "action": "predefined", "rcode": "NOERROR"},
+		{"domain_suffix": []interface{}{"corp.example.com"}, "server": transparentEnterpriseDNSTag},
+		{"rule_set": "ruleset-cn-domains", "server": mobileDirectDNSTag},
+		{"query_type": []interface{}{"HTTPS", "SVCB"}, "action": "predefined", "rcode": "NOERROR"},
+		{"query_type": []interface{}{"A", "AAAA"}, "action": "evaluate", "server": mobileDirectDNSTag, "timeout": underlayFirstDNSTimeout},
+		{"query_type": []interface{}{"A", "AAAA"}, "match_response": true, "rule_set": []interface{}{"ruleset-cn-ips"}, "action": "respond"},
+		{"query_type": []interface{}{"AAAA", "HTTPS", "SVCB"}, "action": "predefined", "rcode": "NOERROR"},
+		{"server": transparentEnterpriseDNSTag},
 	}
-	r0 := appleRules[0].(map[string]interface{})
-	if r0["server"] != transparentEnterpriseDNSTag || r0["strategy"] != "ipv4_only" {
-		t.Fatalf("intranet DNS rule must use enterprise DNS with ipv4_only: %v", r0)
+	assertDNSRules := func(platform string, got interface{}) {
+		t.Helper()
+		rules, _ := got.([]interface{})
+		if len(rules) != len(wantRules) {
+			t.Fatalf("%s DNS rules = %v, want %v", platform, rules, wantRules)
+		}
+		for index, want := range wantRules {
+			if !reflect.DeepEqual(rules[index], map[string]interface{}(want)) {
+				t.Fatalf("%s DNS rule %d = %v, want %v", platform, index, rules[index], want)
+			}
+		}
 	}
-	r1 := appleRules[1].(map[string]interface{})
-	if r1["rule_set"] != "ruleset-cn-domains" || r1["server"] != mobileDirectDNSTag {
-		t.Fatalf("cn-domains DNS rule must use direct underlay DNS: %v", r1)
-	}
-	if _, hasStrategy := r1["strategy"]; hasStrategy {
-		t.Fatalf("direct DNS rule must not force ipv4_only: %v", r1)
-	}
-	r2 := appleRules[2].(map[string]interface{})
-	if r2["server"] != transparentEnterpriseDNSTag || r2["strategy"] != "ipv4_only" {
-		t.Fatalf("default VPN catch-all DNS rule must force ipv4_only: %v", r2)
-	}
+	assertDNSRules("Apple", appleCfg.DNS["rules"])
 
 	// Android NE (systemDNS != nil): Direct filters answers from the captured resolver.
 	androidRaw, err := GenerateSingBoxAndroid(p, t.TempDir(), []string{"202.96.209.133"})
@@ -1421,13 +1427,7 @@ func TestGenerateNEScenarioSplitsDirectAndAnyConnectDNSWithIPv4OnlyVPN(t *testin
 	if err := json.Unmarshal(androidRaw, &androidCfg); err != nil {
 		t.Fatal(err)
 	}
-	androidRules := androidCfg.DNS["rules"].([]interface{})
-	if len(androidRules) != 3 {
-		t.Fatalf("expected 3 Android DNS rules, got %v", androidRules)
-	}
-	if androidRules[1].(map[string]interface{})["server"] != mobileDirectDNSTag {
-		t.Fatalf("Android direct DNS rule must use captured Underlay DNS %s: %v", mobileDirectDNSTag, androidRules[1])
-	}
+	assertDNSRules("Android", androidCfg.DNS["rules"])
 	for _, rawServer := range androidCfg.DNS["servers"].([]interface{}) {
 		server := rawServer.(map[string]interface{})
 		if server["tag"] == mobilePublicDNSTag && server["server"] != "202.96.209.133" {
