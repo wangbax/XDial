@@ -28,6 +28,7 @@ struct LocalPowerButton: View {
 struct LocalInspector: View {
     @ObservedObject var model: LocalProxyModel
     @Binding var adding: Bool
+    var dismiss: (() -> Void)? = nil
     @State private var copied: String?
     @State private var reset: Task<Void, Never>?
 
@@ -50,11 +51,14 @@ struct LocalInspector: View {
                             Label("停止后可编辑", systemImage: "lock")
                                 .foregroundStyle(XDialPalette.textSecondary).font(.caption)
                         }
+                        if let dismiss {
+                            LocalIconButton(symbol: "xmark", label: "关闭网络控制", action: dismiss)
+                        }
                     }
                     VStack(alignment: .leading, spacing: 7) {
                         Text("接管方式").fontWeight(.medium)
                         LocalSegments(title: "接管方式", selection: $model.useTUN,
-                                      choices: [(false, model.linked ? "系统代理" : "本机代理"), (true, "TUN 模式")],
+                                      choices: [(false, model.linked || model.systemProxyActive ? "系统代理" : "本机代理"), (true, "TUN 模式")],
                                       prominent: true).disabled(model.locked)
                         if model.useTUN {
                             Label("TCP · UDP · DNS", systemImage: "network")
@@ -172,8 +176,8 @@ struct LocalInspector: View {
             }
             HStack(spacing: 9) {
                 Image(systemName: "network").font(.system(size: 16))
-                    .foregroundStyle(XDialPalette.upload).frame(width: 32, height: 32)
-                    .background(XDialPalette.upload.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
+                    .foregroundStyle(XDialPalette.accent).frame(width: 32, height: 32)
+                    .background(XDialPalette.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
                 VStack(alignment: .leading, spacing: 3) {
                     if let line = model.upstream {
                         let host = "\(line.socksServer):\(String(line.socksPort))"

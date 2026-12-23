@@ -11,6 +11,7 @@ fi
 app="$output/XDial.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp macos/Local/Info.plist "$app/Contents/"
+cp macos/Local/WorldMap.json "$app/Contents/Resources/"
 if [[ -n "${XDIAL_PRIVATE_CONFIG_DIR:-}" ]]; then
     # Use only the validated mobile seed and its offline assets. Never copy a
     # profile library, credentials or unrelated files from the input folder.

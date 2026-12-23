@@ -36,10 +36,10 @@ enum XDialBrandPalette {
     static let downloadDarkHex: UInt32 = 0x76AAFF
     static let downloadHighContrastLightHex: UInt32 = 0x124989
     static let downloadHighContrastDarkHex: UInt32 = 0xC2DDFF
-    static let uploadLightHex: UInt32 = 0x7255D9
-    static let uploadDarkHex: UInt32 = 0xAC98FF
-    static let uploadHighContrastLightHex: UInt32 = 0x452F93
-    static let uploadHighContrastDarkHex: UInt32 = 0xE0D7FF
+    static let uploadLightHex: UInt32 = 0xB75A0A
+    static let uploadDarkHex: UInt32 = 0xFFAD65
+    static let uploadHighContrastLightHex: UInt32 = 0x7B3903
+    static let uploadHighContrastDarkHex: UInt32 = 0xFFDFBC
     static let durationLightHex: UInt32 = 0xBC6B0E
     static let durationDarkHex: UInt32 = 0xFFBB74
     static let durationHighContrastLightHex: UInt32 = 0x834504

@@ -1,6 +1,6 @@
 import SwiftUI
 
-private struct RouteGroup: Identifiable {
+struct RouteGroup: Identifiable {
     let name: String
     let index: Int?
     let domains: [String]
@@ -13,6 +13,8 @@ private struct RouteGroup: Identifiable {
         default: "直连"
         }
     }
+
+    var badgeColor: Color { outbound == "local" ? XDialPalette.accent : XDialPalette.textSecondary }
 
     var icon: (String, Color) {
         switch name {
@@ -32,7 +34,7 @@ struct LocalRoutes: View {
 
     private var filter: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    private var groups: [RouteGroup] {
+    static func groups(for model: LocalProxyModel) -> [RouteGroup] {
         let automatic = model.mode == .automatic
         guard model.usesAI || automatic, let scene = model.scene else { return [] }
         var result: [RouteGroup] = []
@@ -59,7 +61,7 @@ struct LocalRoutes: View {
     }
 
     var body: some View {
-        let rows = groups.compactMap(matching)
+        let rows = Self.groups(for: model).compactMap(matching)
         VStack(spacing: 0) {
             if model.mode == .automatic {
                 automaticHeader
@@ -258,7 +260,7 @@ struct LocalRoutes: View {
             .accessibilityLabel(isDefault ? group.name : (open ? "折叠 " : "展开 ") + group.name)
             if model.locked || model.mode == .automatic {
                 let proxy = group.outbound == "local"
-                let color = proxy ? XDialPalette.upload : XDialPalette.accent
+                let color = group.badgeColor
                 HStack(spacing: 4) {
                     Image(systemName: proxy ? "network" : group.outbound == "preset" ? "arrow.triangle.branch" : "arrow.up.right")
                     Text(group.label)

@@ -2,8 +2,8 @@ import SwiftUI
 
 struct LocalOverview: View {
     @ObservedObject var model: LocalProxyModel
-    @State private var traffic = LocalTraffic()
-    @State private var now = Date()
+    let traffic: LocalTraffic
+    let now: Date
 
     var body: some View {
         HStack(spacing: 0) {
@@ -19,17 +19,6 @@ struct LocalOverview: View {
         }
         .frame(height: 88)
         .localSurface()
-        .task(id: model.diagnosticTransaction) {
-            traffic = LocalTraffic()
-            guard model.running else { return }
-            while !Task.isCancelled {
-                now = Date()
-                if let snapshot = model.trafficSnapshot() {
-                    traffic.sample(snapshot, at: ProcessInfo.processInfo.systemUptime)
-                }
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
-            }
-        }
     }
 
     private var divider: some View {
