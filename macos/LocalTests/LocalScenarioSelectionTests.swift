@@ -28,7 +28,26 @@ struct LocalScenarioSelectionTests {
             precondition(pick(code) == nil)
             precondition(pick(code, "office")?.usesMyIP == true && pick(code, "office")?.region == "")
         }
+        let fixture = #"""
+        {"id":"office","name":"Example","vpn":false,"preferred":true,"rules":0,"defaultOutbound":"direct","services":[
+          {"name":"OpenAI","overrideMyIP":false,"domains":[{"domain":"openai.com","outbound":"direct"},{"domain":"chatgpt.com","outbound":"vpn"}]},
+          {"name":"Gemini","overrideMyIP":true,"domains":[{"domain":"gemini.google.com","outbound":"direct","alternative":"vpn"}]}
+        ]}
+        """#
+        let preview = try! JSONDecoder().decode(CompanyScenario.self, from: Data(fixture.utf8))
+        precondition(preview.defaultOutbound == "direct")
+        let services = preview.services!
+        precondition(services[0].routes(usesMyIP: true).map(\.label) == ["直连", "公司 VPN"])
+        for code in ["CN", "HK", "MO", "SG"] {
+            let routes = services[1].routes(usesMyIP: pick(code)!.usesMyIP)
+            if code == "SG" {
+                precondition(routes[0].label == "直连 · IP 等规则可改走公司 VPN")
+            } else {
+                precondition(routes[0].label == "MyIP" && routes[0].alternative == nil)
+            }
+        }
         let office = pick("SG", "office")!
+        precondition(services[1].routes(usesMyIP: office.usesMyIP)[0].label == "MyIP")
         let abroad = pick("sg")!
         precondition(office.region == "SG" && office.scenarioID == "office" && office.usesMyIP)
         precondition(abroad.scenarioID == "other" && !abroad.usesMyIP && !abroad.office)

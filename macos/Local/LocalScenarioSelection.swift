@@ -2,12 +2,46 @@ import CoreWLAN
 import Foundation
 import SystemConfiguration
 
+struct DomainRoute: Decodable, Identifiable, Equatable {
+    let domain, outbound: String
+    var alternative: String?
+    var id: String { domain }
+
+    static func label(_ exit: String) -> String {
+        switch exit {
+        case "direct": "直连"
+        case "vpn": "公司 VPN"
+        case "local": "MyIP"
+        default: "待确认"
+        }
+    }
+
+    var label: String {
+        let primary = Self.label(outbound)
+        guard let alternative else { return primary }
+        return "\(primary) · IP 等规则可改走\(Self.label(alternative))"
+    }
+}
+
+struct ServiceRoutes: Decodable {
+    let name: String
+    let overrideMyIP: Bool
+    let domains: [DomainRoute]
+
+    func routes(usesMyIP: Bool) -> [DomainRoute] {
+        guard usesMyIP && overrideMyIP else { return domains }
+        return domains.map { DomainRoute(domain: $0.domain, outbound: "local") }
+    }
+}
+
 struct CompanyScenario: Decodable, Identifiable {
     let id, name: String
     let vpn, preferred: Bool
     let rules: Int
     var ssids: [String]?
     var regions: [String]?
+    var defaultOutbound: String?
+    var services: [ServiceRoutes]?
 
     var isOffice: Bool { !vpn && !(ssids ?? []).isEmpty && (regions ?? []).isEmpty }
 }

@@ -187,7 +187,8 @@ struct DaylightOverview: View {
                             Spacer()
                             let color = group.badgeColor
                             Text(group.label).font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(color).frame(width: 56, height: 22)
+                                .foregroundStyle(color).lineLimit(1).padding(.horizontal, 10)
+                                .frame(minWidth: 56).frame(height: 22)
                                 .background(color.opacity(0.08), in: Capsule())
                         }.frame(maxHeight: .infinity)
                     }
@@ -204,6 +205,7 @@ struct DaylightOverview: View {
         if model.mode == .automatic && model.selection == nil { return model.surveyStatus }
         if model.needsUpstream && model.upstream == nil { return "在网络控制中添加 MyIP 线路后即可启动。" }
         if model.mode == .myIP { return "所有请求都经所选的 MyIP 线路转发。" }
-        return "\(scenario) · 按场景分流"
+        guard let exit = model.currentScenario?.defaultOutbound else { return "等待识别网络" }
+        return "\(scenario) · 未命中规则时走\(DomainRoute.label(exit))"
     }
 }

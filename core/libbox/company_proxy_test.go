@@ -119,8 +119,10 @@ func TestCompanyBundledScenarios(t *testing.T) {
 	}
 	choices, err := CompanyScenarios(dir)
 	var list []struct {
-		ID  string
-		VPN bool
+		ID              string
+		VPN             bool
+		DefaultOutbound config.LineType
+		Services        []companyServiceRoutes
 	}
 	if err != nil || json.Unmarshal([]byte(choices), &list) != nil || len(list) == 0 {
 		t.Fatal("company scenarios unavailable")
@@ -135,6 +137,20 @@ func TestCompanyBundledScenarios(t *testing.T) {
 	}
 	for i, choice := range list {
 		p.ActiveScenarioID = choice.ID
+		if choice.DefaultOutbound != p.FindLine(p.ActiveScenario().DefaultLineID).Type || len(choice.Services) != len(config.AISplitServices()) {
+			t.Fatal("incomplete route preview")
+		}
+		for j, service := range choice.Services {
+			want := config.AISplitServices()[j]
+			if service.Name != want.Name || len(service.Domains) != len(want.Domains) {
+				t.Fatal("service domain mismatch")
+			}
+			for k, row := range service.Domains {
+				if row.Domain != want.Domains[k] || (row.Outbound != "direct" && row.Outbound != "vpn") || row.Alternative == row.Outbound {
+					t.Fatal("invalid domain route")
+				}
+			}
+		}
 		if choice.VPN != (p.ActiveVPNLine() != nil) {
 			t.Fatal("scenario mismatch")
 		}

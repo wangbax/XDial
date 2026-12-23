@@ -3,18 +3,40 @@ import SwiftUI
 struct RouteGroup: Identifiable {
     let name: String
     let index: Int?
-    let domains: [String]
-    let outbound: String
+    var domains: [DomainRoute]
+    var fallback: String?
     var id: String { name }
-    var label: String {
-        switch outbound {
-        case "local": "MyIP"
-        case "preset": "按场景"
-        default: "直连"
+
+    private var exits: [String] {
+        if let fallback { return [fallback] }
+        var result: [String] = []
+        for row in domains {
+            for exit in [row.outbound, row.alternative].compactMap({ $0 }) where !result.contains(exit) {
+                result.append(exit)
+            }
+        }
+        return result
+    }
+
+    var label: String { exits.map(DomainRoute.label).joined(separator: " / ") }
+    var badgeColor: Color { Self.color(for: exits.count == 1 ? exits.first : nil) }
+    var symbol: String {
+        guard exits.count == 1 else { return "arrow.triangle.branch" }
+        switch exits.first {
+        case "local": return "network"
+        case "vpn": return "lock.shield"
+        default: return "arrow.up.right"
         }
     }
 
-    var badgeColor: Color { outbound == "local" ? XDialPalette.accent : XDialPalette.textSecondary }
+    static func color(for exit: String?) -> Color {
+        switch exit {
+        case "local": XDialPalette.accent
+        case "vpn": XDialPalette.duration
+        case "direct": XDialPalette.download
+        default: XDialPalette.textSecondary
+        }
+    }
 
     var icon: (String, Color) { Self.icon(for: name) }
 
@@ -40,29 +62,37 @@ struct LocalRoutes: View {
     private var filter: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     static func groups(for model: LocalProxyModel) -> [RouteGroup] {
-        let automatic = model.mode == .automatic
-        guard model.usesAI || automatic, let scene = model.scene else { return [] }
-        var result: [RouteGroup] = []
-        for i in scene.bindings.indices {
-            guard let rule = model.profile.ruleSets.first(where: { $0.id == scene.bindings[i].ruleSetID }) else { continue }
-            let override = model.selection?.usesMyIP == true && ["Gemini", "Claude"].contains(rule.name)
-            result.append(RouteGroup(name: rule.name, index: i, domains: rule.domains,
-                                     outbound: automatic ? (override ? "local" : "preset") : scene.bindings[i].lineID))
+        if model.mode == .automatic {
+            guard let choice = model.selection, let scenario = model.currentScenario,
+                  let services = scenario.services else { return [] }
+            var result = services.enumerated().map { i, service in
+                RouteGroup(name: service.name, index: i, domains: service.routes(usesMyIP: choice.usesMyIP))
+            }
+            result.append(RouteGroup(name: "其他请求", index: nil, domains: [], fallback: scenario.defaultOutbound ?? ""))
+            return result
         }
-        if model.mode == .ai || automatic {
-            result.append(RouteGroup(name: "其他请求", index: nil, domains: [],
-                                     outbound: automatic ? "preset" : scene.defaultLineID))
+        guard model.usesAI, let scene = model.scene else { return [] }
+        var result: [RouteGroup] = []
+        for (i, binding) in scene.bindings.enumerated() {
+            guard let rule = model.profile.ruleSets.first(where: { $0.id == binding.ruleSetID }) else { continue }
+            let rows = rule.domains.map { DomainRoute(domain: $0, outbound: binding.lineID) }
+            result.append(RouteGroup(name: rule.name, index: i, domains: rows))
+        }
+        let fallback = model.mode == .company ? model.currentScenario?.defaultOutbound : scene.defaultLineID
+        if let fallback {
+            result.append(RouteGroup(name: "其他请求", index: nil, domains: [], fallback: fallback))
         }
         return result
     }
 
     private func matching(_ group: RouteGroup) -> RouteGroup? {
-        let label = group.label
-        if filter.isEmpty || group.name.localizedCaseInsensitiveContains(filter)
-            || label.localizedCaseInsensitiveContains(filter) { return group }
-        let matches = group.domains.filter { $0.localizedCaseInsensitiveContains(filter) }
-        guard !matches.isEmpty else { return nil }
-        return RouteGroup(name: group.name, index: group.index, domains: matches, outbound: group.outbound)
+        if filter.isEmpty || group.name.localizedCaseInsensitiveContains(filter) { return group }
+        if group.domains.isEmpty { return group.label.localizedCaseInsensitiveContains(filter) ? group : nil }
+        var result = group
+        result.domains = group.domains.filter {
+            $0.domain.localizedCaseInsensitiveContains(filter) || $0.label.localizedCaseInsensitiveContains(filter)
+        }
+        return result.domains.isEmpty ? nil : result
     }
 
     var body: some View {
@@ -71,8 +101,8 @@ struct LocalRoutes: View {
             if model.mode == .automatic && model.selection == nil {
                 DashboardEmpty(symbol: "globe.asia.australia", title: "自动选场景", detail: model.surveyStatus)
                     .dashboardCard()
-            } else if model.mode == .automatic && model.scene == nil && !model.needsUpstream {
-                DashboardEmpty(symbol: "checkmark.circle", title: "使用原版场景规则", detail: "此地区无需额外的 MyIP 线路。")
+            } else if model.mode == .automatic && model.currentScenario?.services == nil {
+                DashboardEmpty(symbol: "exclamationmark.triangle", title: "暂时无法读取域名规则", detail: "可在连接日志中查看实际出口。")
                     .dashboardCard()
             } else if model.mode == .myIP && !model.nodes.isEmpty {
                 let lines = model.nodes.filter {
@@ -88,12 +118,12 @@ struct LocalRoutes: View {
                 let scenes = model.scenarios.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }
                 choices("公司场景", items: scenes) { scene in
                     choiceRow(icon: scene.vpn ? "lock.shield" : "building.2", name: scene.name,
-                              detail: "\(scene.rules) 组规则  ·  \(scene.vpn ? "公司 VPN" : "无需 VPN")",
+                              detail: "\(scene.rules) 组规则  ·  默认\(DomainRoute.label(scene.defaultOutbound ?? ""))  ·  \(scene.vpn ? "需要 VPN" : "无需 VPN")",
                               selected: model.scenarioID == scene.id) {
                         model.scenarioID = scene.id
                     }
                 }
-            } else if model.scene == nil {
+            } else if model.mode != .automatic && model.scene == nil {
                 DashboardEmpty(symbol: "network", title: "请选择 MyIP 线路", detail: "从网络控制中导入线路，或手动添加 SOCKS5。")
                     .dashboardCard()
             } else {
@@ -122,12 +152,19 @@ struct LocalRoutes: View {
     private var summary: String {
         switch model.mode {
         case .automatic:
-            guard let choice = model.selection else { return "根据 Wi-Fi 和直连出口自动选择场景" }
-            return choice.usesMyIP ? "Gemini 和 Claude 走 MyIP，其他请求按场景分流。" : "所有请求沿用当前场景的规则。"
+            guard model.selection != nil else { return "根据 Wi-Fi 和直连出口自动选择场景" }
+            if model.needsUpstream && model.upstream == nil { return "请先在网络控制中添加 MyIP 线路。下方显示配置的出口。" }
+            let groups = Self.groups(for: model)
+            if groups.contains(where: { $0.domains.contains { $0.alternative != nil } }) {
+                return "展开查看域名出口和可能改道的条件。可在连接日志中核对实际出口。"
+            }
+            return groups.filter { $0.index != nil }.map { "\($0.name) → \($0.label)" }.joined(separator: "    ·    ")
         case .ai:
             return "按服务选择直连或 MyIP，未命中的请求使用默认规则。"
         case .company:
-            return model.includeAI ? "AI 服务优先使用自选出口，其他请求按公司场景分流。" : "使用所选场景的规则。可在网络控制中开启 AI 分流。"
+            let exit = DomainRoute.label(model.currentScenario?.defaultOutbound ?? "")
+            let policy = model.includeAI ? "AI 服务优先使用自选出口。" : "可在网络控制中开启 AI 分流。"
+            return "未命中规则时使用\(exit)。\(policy)"
         case .myIP:
             return "所有进入 XDial 的请求都使用选中的 SOCKS5 线路。"
         }
@@ -229,16 +266,15 @@ struct LocalRoutes: View {
                     HStack(spacing: 13) {
                         DashboardIcon(symbol: group.icon.0, color: group.icon.1)
                         Text(group.name).font(.system(size: 15, weight: .semibold))
-                        Text(group.index == nil ? "默认规则" : "\(group.domains.count) 个域名后缀")
+                        Text(group.index == nil ? "未命中任何规则时" : "\(group.domains.count) 个域名后缀")
                             .font(.system(size: 12)).foregroundStyle(XDialPalette.textSecondary)
                         Spacer()
                     }.frame(height: 62).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).allowsHitTesting(canExpand)
                 .accessibilityLabel(canExpand ? (open ? "折叠 " : "展开 ") + group.name : group.name)
-                if model.locked || model.mode == .automatic {
-                    DashboardBadge(title: group.label, symbol: group.outbound == "local" ? "network" :
-                        (group.outbound == "preset" ? "arrow.triangle.branch" : "arrow.up.right"), color: group.badgeColor)
+                if model.locked || model.mode == .automatic || (model.mode == .company && group.index == nil) {
+                    DashboardBadge(title: group.label, symbol: group.symbol, color: group.badgeColor)
                 } else {
                     LocalSegments(title: group.name, selection: model.route(group.index),
                                   choices: [("direct", "直连"), ("local", "MyIP")]).frame(width: 148)
@@ -252,14 +288,16 @@ struct LocalRoutes: View {
             }
             if open && !group.domains.isEmpty {
                 LocalDivider()
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 310), spacing: 14)], spacing: 5) {
-                    ForEach(group.domains, id: \.self) { domain in domainRow(domain) }
+                let wide = group.domains.contains { $0.alternative != nil || $0.domain.count > 30 }
+                LazyVGrid(columns: [GridItem(wide ? .flexible() : .adaptive(minimum: 334), spacing: 14)], spacing: 5) {
+                    ForEach(group.domains) { route in domainRow(route) }
                 }.padding(.vertical, 12)
             }
         }.padding(.horizontal, 18).dashboardCard()
     }
 
-    private func domainRow(_ domain: String) -> some View {
+    private func domainRow(_ route: DomainRoute) -> some View {
+        let domain = route.domain
         let hover = domain == hovered
         func copy() {
             NSPasteboard.general.clearContents()
@@ -269,6 +307,8 @@ struct LocalRoutes: View {
             Image(systemName: "globe").foregroundStyle(XDialPalette.textSecondary)
             Text(domain).textSelection(.enabled).lineLimit(1).truncationMode(.middle).help(domain)
             Spacer(minLength: 3)
+            DashboardBadge(title: route.label, color: RouteGroup.color(for: route.outbound))
+                .fixedSize().accessibilityLabel("\(domain) → \(route.label)")
             LocalIconButton(symbol: "doc.on.doc", label: "复制 \(domain)", action: copy)
         }
         .font(.system(size: 12)).padding(.leading, 12).padding(.trailing, 4).frame(height: 34)
