@@ -117,6 +117,7 @@ struct DaylightLatency: View {
                 ZStack(alignment: .leading) {
                     Capsule().fill(XDialPalette.canvas)
                     Capsule().fill(color).frame(width: geo.size.width * ratio)
+                        .interactionMotion(LocalMotion.disclosure, value: ratio)
                 }
             }.frame(height: 6)
             Text(label).fontWeight(.semibold).monospacedDigit()
@@ -217,6 +218,7 @@ struct DaylightLog: View {
         .font(.system(size: 12)).lineLimit(1).frame(height: 41).padding(.horizontal, 20)
         .background(hovered == row.id ? XDialPalette.selection.opacity(0.06) : Color.clear)
         .overlay(alignment: .bottom) { LocalDivider().opacity(0.5).padding(.horizontal, 20) }
+        .interactionMotion(LocalMotion.hover, value: hovered == row.id)
         .onHover { inside in
             if inside { hovered = row.id } else if hovered == row.id { hovered = nil }
         }

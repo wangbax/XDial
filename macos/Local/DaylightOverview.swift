@@ -72,7 +72,7 @@ struct DaylightOverview: View {
                     Button(action: showUsage) {
                         metric("TRAFFIC", "本次流量", total.value, unit: total.unit, left: true)
                             .contentShape(Rectangle())
-                    }.buttonStyle(.plain).help("查看流量统计")
+                    }.buttonStyle(LocalPressStyle()).help("查看流量统计")
                 }
                 Spacer(minLength: 160)
                 VStack(alignment: .leading, spacing: 26) {
@@ -133,13 +133,14 @@ struct DaylightOverview: View {
                 .background(model.running ? XDialPalette.danger.opacity(0.09) : XDialPalette.primaryAction, in: Capsule())
                 .contentShape(Capsule())
             }
-            .buttonStyle(.plain).disabled(model.applyingProxy || (!model.running && !model.canStart))
+            .buttonStyle(LocalPressStyle()).disabled(model.applyingProxy || (!model.running && !model.canStart))
             .accessibilityLabel(model.actionTitle).help(model.actionTitle)
         }
         .padding(.leading, 20).padding(.trailing, 6).frame(height: 43)
         .background(XDialPalette.surface, in: Capsule())
         .overlay { Capsule().strokeBorder(XDialPalette.divider.opacity(0.8)) }
         .shadow(color: XDialPalette.textPrimary.opacity(0.07), radius: 10, y: 4)
+        .interactionMotion(LocalMotion.release, value: model.connectionTitle)
         .help(model.proxySummary)
     }
 
@@ -168,7 +169,7 @@ struct DaylightOverview: View {
             }
             .padding(.horizontal, 20)
             .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
-        }.buttonStyle(.plain).dashboardCard().help("显示网络控制")
+        }.buttonStyle(LocalPressStyle(scale: 0.987)).dashboardCard().help("显示网络控制")
     }
 
     private var rules: some View {
@@ -202,7 +203,7 @@ struct DaylightOverview: View {
                 }
             }.padding(.vertical, 15).padding(.horizontal, 20)
                 .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
-        }.buttonStyle(.plain).dashboardCard().help("查看分流规则")
+        }.buttonStyle(LocalPressStyle(scale: 0.987)).dashboardCard().help("查看分流规则")
     }
 
     private var rulesDescription: String {

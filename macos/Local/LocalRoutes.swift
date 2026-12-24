@@ -55,9 +55,11 @@ struct LocalRoutes: View {
     @ObservedObject var model: LocalProxyModel
     let query: String
     let showControls: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = Set<String>()
     @State private var initialExpansion = true
     @State private var hovered: String?
+    @State private var copied: (domain: String, change: Int)?
 
     private var filter: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -147,6 +149,11 @@ struct LocalRoutes: View {
                 }
             }
         }
+        .task(id: copied?.change) {
+            guard copied != nil else { return }
+            do { try await Task.sleep(for: .seconds(1.4)) } catch { return }
+            copied = nil
+        }
     }
 
     private var summary: String {
@@ -229,8 +236,9 @@ struct LocalRoutes: View {
             }
             .padding(18).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).disabled(model.locked).dashboardCard()
+        .buttonStyle(LocalPressStyle(scale: 0.985)).disabled(model.locked).dashboardCard()
         .overlay { if selected { RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(XDialPalette.selection) } }
+        .interactionMotion(LocalMotion.release, value: selected)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -244,17 +252,21 @@ struct LocalRoutes: View {
             if !ids.isEmpty && filter.isEmpty {
                 let all = ids.isSubset(of: expanded)
                 Button {
-                    if all { expanded.removeAll() } else { expanded = ids }
+                    withAnimation(reduceMotion ? nil : LocalMotion.disclosure) {
+                        if all { expanded.removeAll() } else { expanded = ids }
+                    }
                 } label: {
                     Label(all ? "全部折叠" : "全部展开", systemImage: all ? "chevron.up" : "chevron.down")
                         .foregroundStyle(XDialPalette.accent)
-                }.buttonStyle(.plain)
+                }.buttonStyle(LocalPressStyle())
             }
         }.font(.system(size: 12, weight: .medium)).frame(height: 21).padding(.horizontal, 6)
     }
 
     private func toggle(_ id: String) {
-        if !expanded.insert(id).inserted { expanded.remove(id) }
+        withAnimation(reduceMotion ? nil : LocalMotion.disclosure) {
+            if !expanded.insert(id).inserted { expanded.remove(id) }
+        }
     }
 
     private func groupCard(_ group: RouteGroup) -> some View {
@@ -271,7 +283,7 @@ struct LocalRoutes: View {
                         Spacer()
                     }.frame(height: 62).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).allowsHitTesting(canExpand)
+                .buttonStyle(LocalPressStyle(scale: 0.988)).allowsHitTesting(canExpand)
                 .accessibilityLabel(canExpand ? (open ? "折叠 " : "展开 ") + group.name : group.name)
                 if model.locked || model.mode == .automatic || (model.mode == .company && group.index == nil) {
                     DashboardBadge(title: group.label, symbol: group.symbol, color: group.badgeColor)
@@ -280,8 +292,8 @@ struct LocalRoutes: View {
                                   choices: [("direct", "直连"), ("local", "MyIP")]).frame(width: 148)
                 }
                 if canExpand {
-                    LocalIconButton(symbol: open ? "chevron.up" : "chevron.down",
-                                    label: (open ? "折叠 " : "展开 ") + group.name) {
+                    LocalIconButton(symbol: "chevron.down",
+                                    label: (open ? "折叠 " : "展开 ") + group.name, rotation: open ? 180 : 0) {
                         toggle(group.id)
                     }.accessibilityHidden(true)
                 } else { Color.clear.frame(width: 28, height: 1) }
@@ -292,8 +304,9 @@ struct LocalRoutes: View {
                 LazyVGrid(columns: [GridItem(wide ? .flexible() : .adaptive(minimum: 334), spacing: 14)], spacing: 5) {
                     ForEach(group.domains) { route in domainRow(route) }
                 }.padding(.vertical, 12)
+                    .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: -6)))
             }
-        }.padding(.horizontal, 18).dashboardCard()
+        }.clipped().padding(.horizontal, 18).dashboardCard()
     }
 
     private func domainRow(_ route: DomainRoute) -> some View {
@@ -301,7 +314,9 @@ struct LocalRoutes: View {
         let hover = domain == hovered
         func copy() {
             NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(domain, forType: .string)
+            if NSPasteboard.general.setString(domain, forType: .string) {
+                copied = (domain, NSPasteboard.general.changeCount)
+            }
         }
         return HStack(spacing: 9) {
             Image(systemName: "globe").foregroundStyle(XDialPalette.textSecondary)
@@ -309,11 +324,12 @@ struct LocalRoutes: View {
             Spacer(minLength: 3)
             DashboardBadge(title: route.label, color: RouteGroup.color(for: route.outbound))
                 .fixedSize().accessibilityLabel("\(domain) → \(route.label)")
-            LocalIconButton(symbol: "doc.on.doc", label: "复制 \(domain)", action: copy)
+            LocalIconButton(symbol: copied?.domain == domain ? "checkmark" : "doc.on.doc", label: "复制 \(domain)", action: copy)
         }
         .font(.system(size: 12)).padding(.leading, 12).padding(.trailing, 4).frame(height: 34)
         .background(hover ? XDialPalette.selection.opacity(0.08) : XDialPalette.elevated,
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .interactionMotion(LocalMotion.hover, value: hover)
         .onHover { inside in
             if inside { hovered = domain } else if hover { hovered = nil }
         }

@@ -8,8 +8,8 @@
     <key>CFBundleExecutable</key><string>XDial</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
-    <key>CFBundleShortVersionString</key><string>0.7.0</string>
-    <key>CFBundleVersion</key><string>14</string>
+    <key>CFBundleShortVersionString</key><string>0.7.1</string>
+    <key>CFBundleVersion</key><string>15</string>
     <key>NSLocationUsageDescription</key><string>XDial 使用当前 Wi-Fi 名称自动匹配场景。</string>
     <key>NSLocationWhenInUseUsageDescription</key><string>XDial 使用当前 Wi-Fi 名称自动匹配场景。</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>

@@ -25,13 +25,14 @@ struct LocalActionStyle: ButtonStyle {
             .background(enabled ? fill : XDialPalette.divider.opacity(0.4),
                         in: Capsule())
             .contentShape(Rectangle())
-            .opacity(configuration.isPressed ? 0.72 : 1)
+            .pressFeedback(configuration.isPressed)
     }
 }
 
 private struct SegmentStyle: ButtonStyle {
     let selected: Bool
     let prominent: Bool
+    let indicator: Namespace.ID
     @Environment(\.isEnabled) private var enabled
 
     func makeBody(configuration: Configuration) -> some View {
@@ -46,10 +47,14 @@ private struct SegmentStyle: ButtonStyle {
         .font(.system(size: 12).weight(selected ? .semibold : .regular))
         .foregroundStyle(selected ? ink : (enabled ? XDialPalette.textSecondary : XDialPalette.disabled))
         .frame(maxWidth: .infinity, minHeight: prominent ? 30 : 25)
-        .background(selected ? fill : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background {
+            if selected {
+                RoundedRectangle(cornerRadius: 9, style: .continuous).fill(fill)
+                    .matchedGeometryEffect(id: "selection", in: indicator)
+            }
+        }
         .contentShape(Rectangle())
-        .opacity(configuration.isPressed ? 0.72 : 1)
+        .pressFeedback(configuration.isPressed)
     }
 }
 
@@ -58,6 +63,7 @@ struct LocalSegments<Value: Hashable>: View {
     let title: String
     @Binding var selection: Value
     let choices: [(Value, String)]
+    @Namespace private var indicator
     var prominent = false
     @Environment(\.isEnabled) private var enabled
 
@@ -66,11 +72,12 @@ struct LocalSegments<Value: Hashable>: View {
             ForEach(choices, id: \.0) { value, label in
                 let selected = selection == value
                 Button(label) { selection = value }
-                    .buttonStyle(SegmentStyle(selected: selected, prominent: prominent))
+                    .buttonStyle(SegmentStyle(selected: selected, prominent: prominent, indicator: indicator))
                     .accessibilityLabel("\(title) · \(label)")
                     .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
+        .interactionMotion(LocalMotion.selection, value: selection)
         .padding(3)
         .background(XDialPalette.canvas,
                     in: RoundedRectangle(cornerRadius: 9, style: .continuous))
@@ -85,12 +92,16 @@ struct LocalIconButton: View {
     let symbol: String
     let label: String
     var active = false
+    var rotation: Double = 0
     var action: () -> Void
     @State private var hover = false
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 13, weight: .medium))
+                .rotationEffect(.degrees(rotation))
+                .contentTransition(.opacity)
+                .interactionMotion(LocalMotion.release, value: symbol)
                 .frame(width: 28, height: 26)
                 .foregroundStyle(active ? XDialPalette.selection : XDialPalette.textSecondary)
                 .background(active ? XDialPalette.selection.opacity(0.11) :
@@ -98,7 +109,10 @@ struct LocalIconButton: View {
                             in: RoundedRectangle(cornerRadius: 9))
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).help(label).accessibilityLabel(label)
+        .buttonStyle(LocalPressStyle(scale: 0.89))
+        .interactionMotion(LocalMotion.hover, value: hover)
+        .interactionMotion(LocalMotion.release, value: active)
+        .help(label).accessibilityLabel(label)
         .onHover { hover = $0 }
     }
 }

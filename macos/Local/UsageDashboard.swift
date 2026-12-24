@@ -111,10 +111,10 @@ struct UsageDashboard: View {
                     Image(systemName: "chevron.down").font(.caption2)
                 }.font(.system(size: 12)).padding(.horizontal, 12).frame(height: 30)
                     .background(XDialPalette.surface, in: Capsule())
-            }.buttonStyle(.plain).help("设置存储上限或清空流量历史")
+            }.buttonStyle(LocalPressStyle()).help("设置存储上限或清空流量历史")
                 .accessibilityLabel("管理流量存储")
                 .popover(isPresented: $storage, arrowEdge: .bottom) {
-                    UsageStorage(report: report, resize: history.resize, clear: clear)
+                    UsageStorage(report: report, resize: history.resize, clear: clear).dashboardEntrance()
                 }
         }.lineLimit(1)
     }
@@ -195,6 +195,7 @@ private struct UsageRow: View {
         .font(.system(size: 12)).monospacedDigit()
         .padding(.horizontal, 8).frame(height: 43)
         .background(hover ? XDialPalette.elevated : Color.clear, in: RoundedRectangle(cornerRadius: 9))
+        .interactionMotion(LocalMotion.hover, value: hover)
         .onHover { hover = $0 }
     }
 }
@@ -250,6 +251,7 @@ private struct UsageTrend: View {
                                 .background(XDialPalette.divider)
                                 .clipShape(RoundedRectangle(cornerRadius: 3))
                                 .opacity(active == nil || hover == bucket.id ? 1 : 0.52)
+                                .interactionMotion(LocalMotion.hover, value: hover)
                                 .frame(width: width, height: bounds.size.height, alignment: .bottom)
                                 .contentShape(Rectangle())
                                 .onHover { inside in
@@ -272,6 +274,7 @@ private struct UsageTrend: View {
             }
         }
         .monospacedDigit().padding(.horizontal, 22).padding(.vertical, 13)
+        .interactionMotion(LocalMotion.disclosure, value: report.buckets.map(\.id))
         .onChange(of: period) { hover = nil }
     }
 
@@ -340,7 +343,7 @@ private struct UsageStorage: View {
                 .fixedSize(horizontal: false, vertical: true)
             Button(role: .destructive) { confirmClear = true } label: {
                 Label("清空流量历史", systemImage: "trash").foregroundStyle(XDialPalette.danger)
-            }.buttonStyle(.plain)
+            }.buttonStyle(LocalPressStyle())
         }
         .frame(width: 320).padding(20)
         .onAppear { text = String(report.limitMB) }

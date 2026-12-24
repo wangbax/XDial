@@ -31,6 +31,8 @@ struct LocalProxyView: View {
 
     @ObservedObject var model: LocalProxyModel
     let setPinned: (Bool) -> Void
+    @Namespace private var tabIndicator
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var section = DashboardTab.home
     @State private var adding = false
     @State private var pinned = false
@@ -75,14 +77,18 @@ struct LocalProxyView: View {
                     DaylightOverview(model: model, traffic: traffic, now: now,
                                      showRules: { section = .routes }, showUsage: { section = .usage },
                                      showControls: { showingPanel = true })
+                        .dashboardEntrance()
                 } else {
                     if stats {
                         TrafficStrip(traffic: traffic).frame(height: 66).dashboardCard().padding(.bottom, 14)
+                            .transition(.opacity.combined(with: .offset(y: -6)))
                     }
                     content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     footer
                 }
             }
+            .interactionMotion(LocalMotion.disclosure, value: stats)
+            .interactionMotion(LocalMotion.release, value: model.message != nil)
             .frame(maxWidth: 1110).padding(.horizontal, 24)
             .frame(maxWidth: .infinity)
         }
@@ -90,32 +96,30 @@ struct LocalProxyView: View {
         .background(LinearGradient(colors: [XDialPalette.elevated, XDialPalette.canvas],
                                    startPoint: .top, endPoint: .bottom))
         .accessibilityHidden(showingPanel)
-        .overlay {
-            if showingPanel {
-                ZStack(alignment: .trailing) {
+        .allowsHitTesting(!showingPanel)
+        .overlay(alignment: .trailing) {
+            ZStack(alignment: .trailing) {
+                // Keep the transition anchored to the window while the drawer leaves.
+                Color.clear.allowsHitTesting(false)
+                if showingPanel {
                     XDialPalette.textPrimary.opacity(0.09).contentShape(Rectangle())
                         .onTapGesture { showingPanel = false }
-                    LocalInspector(model: model, adding: $adding, dismiss: { showingPanel = false })
-                        .frame(width: 376)
-                        .background {
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(XDialPalette.canvas)
-                                .shadow(color: XDialPalette.textPrimary.opacity(0.09), radius: 15, y: 4)
-                        }
-                        .padding(12)
-                        .background {
-                            Button("关闭网络控制") { showingPanel = false }.keyboardShortcut(.cancelAction).hidden()
-                        }
+                        .transition(.opacity)
+                    inspector
+                        .zIndex(1)
+                        .transition(reduceMotion ? .identity : .move(edge: .trailing).combined(with: .opacity))
                 }
             }
+            .allowsHitTesting(showingPanel)
+            .interactionMotion(showingPanel ? LocalMotion.panel : LocalMotion.release, value: showingPanel)
         }
         .foregroundStyle(XDialPalette.textPrimary)
         .tint(XDialPalette.accent)
         .ignoresSafeArea(.container, edges: .top)
         .environment(\.colorScheme, scheme ?? systemScheme)
         .preferredColorScheme(scheme)
-        .sheet(isPresented: $adding) { ManualNode(model: model) }
-        .sheet(isPresented: $model.showVPNLogin) { VPNLogin(model: model) }
+        .sheet(isPresented: $adding) { ManualNode(model: model).dashboardEntrance() }
+        .sheet(isPresented: $model.showVPNLogin) { VPNLogin(model: model).dashboardEntrance() }
         .onChange(of: model.useTUN) { _, _ in model.message = nil }
         .onChange(of: model.includeAI) { _, _ in if section == .routes { query = "" } }
         .onChange(of: model.mode) { _, _ in model.message = nil; query = "" }
@@ -140,19 +144,34 @@ struct LocalProxyView: View {
         }
     }
 
+    private var inspector: some View {
+        LocalInspector(model: model, adding: $adding, dismiss: { showingPanel = false })
+            .frame(width: 376)
+            .background {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(XDialPalette.canvas)
+                    .shadow(color: XDialPalette.textPrimary.opacity(0.09), radius: 15, y: 4)
+            }
+            .padding(12)
+            .background {
+                Button("关闭网络控制") { showingPanel = false }.keyboardShortcut(.cancelAction).hidden()
+            }
+    }
+
     private var navigation: some View {
         VStack(spacing: 10) {
             Image(nsImage: Self.dial).resizable().frame(width: 43, height: 43)
                 .padding(.top, 40).padding(.bottom, 16).accessibilityHidden(true)
             ForEach(DashboardTab.allCases, id: \.self) { tab in
                 RailButton(symbol: tab.item.symbol, title: tab.item.title, label: tab.rawValue,
-                           active: section == tab) { section = tab }
+                           active: section == tab, indicator: tabIndicator) { section = tab }
             }
             Spacer()
             RailButton(symbol: "slider.horizontal.3", title: "控制", label: "网络控制",
                        active: showingPanel, action: toggleInspector)
                 .padding(.bottom, 22)
         }
+        .interactionMotion(LocalMotion.selection, value: section)
         .frame(width: 80)
         .background(XDialPalette.surface)
         .overlay(alignment: .trailing) { Rectangle().fill(XDialPalette.divider.opacity(0.7)).frame(width: 1) }
@@ -171,7 +190,7 @@ struct LocalProxyView: View {
                     }
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(XDialPalette.textSecondary)
-                }.buttonStyle(.plain).help(model.proxySummary)
+                }.buttonStyle(LocalPressStyle()).help(model.proxySummary)
                 Spacer()
                 if model.mode == .automatic {
                     if model.pendingLogin != nil {
@@ -185,6 +204,7 @@ struct LocalProxyView: View {
                 }
             } else {
                 Text(section.rawValue).font(.system(size: 18, weight: .bold))
+                    .contentTransition(.opacity).interactionMotion(LocalMotion.hover, value: section)
                 Spacer(minLength: 0)
                 search
                 Spacer(minLength: 0)
@@ -225,14 +245,16 @@ struct LocalProxyView: View {
                         .background(XDialPalette.canvas, in: RoundedRectangle(cornerRadius: 4))
                 } else { Image(systemName: "xmark.circle.fill") }
             }
-            .buttonStyle(.plain).foregroundStyle(XDialPalette.textSecondary)
+            .buttonStyle(LocalPressStyle()).foregroundStyle(XDialPalette.textSecondary)
             .accessibilityLabel(query.isEmpty ? "搜索" : "清空搜索")
         }
+        .interactionMotion(LocalMotion.hover, value: query.isEmpty)
         .font(.system(size: 12)).padding(.horizontal, 12).frame(minWidth: 192, idealWidth: 284, maxWidth: 310).frame(height: 32)
         .background(XDialPalette.surface, in: Capsule())
         .overlay {
             Capsule()
                 .strokeBorder(searching ? XDialPalette.accent : XDialPalette.divider)
+                .interactionMotion(LocalMotion.hover, value: searching)
         }
     }
 
@@ -240,14 +262,14 @@ struct LocalProxyView: View {
         switch section {
         case .home: EmptyView()
         case .routes:
-            LocalRoutes(model: model, query: query, showControls: { showingPanel = true })
+            LocalRoutes(model: model, query: query, showControls: { showingPanel = true }).dashboardEntrance()
         case .usage:
             UsageDashboard(history: model.usage, query: query, clear: model.clearUsage)
-                .onAppear { model.collectUsage() }
+                .onAppear { model.collectUsage() }.dashboardEntrance()
         case .latency:
-            ServiceComparison(state: model, dashboardQuery: query).id(model.selectedID)
+            ServiceComparison(state: model, dashboardQuery: query).id(model.selectedID).dashboardEntrance()
         case .log:
-            ConnectionHistory(state: model, dashboardQuery: query)
+            ConnectionHistory(state: model, dashboardQuery: query).dashboardEntrance()
         }
     }
 
@@ -277,6 +299,7 @@ private struct RailButton: View {
     let title: String
     let label: String
     let active: Bool
+    var indicator: Namespace.ID? = nil
     let action: () -> Void
     @State private var hover = false
 
@@ -288,10 +311,19 @@ private struct RailButton: View {
             }
             .frame(width: 54, height: 56)
             .foregroundStyle(active ? XDialPalette.selection : XDialPalette.textSecondary)
-            .background(active ? XDialPalette.selection.opacity(0.1) : hover ? XDialPalette.canvas : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background {
+                let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+                if active, let indicator {
+                    shape.fill(XDialPalette.selection.opacity(0.1))
+                        .matchedGeometryEffect(id: "tab", in: indicator)
+                } else {
+                    shape.fill(active ? XDialPalette.selection.opacity(0.1) : hover ? XDialPalette.canvas : Color.clear)
+                }
+            }
             .contentShape(Rectangle())
-        }.buttonStyle(.plain).onHover { hover = $0 }.help(label)
+        }.buttonStyle(LocalPressStyle(scale: 0.94))
+            .interactionMotion(LocalMotion.hover, value: hover)
+            .onHover { hover = $0 }.help(label)
             .accessibilityLabel(label).accessibilityAddTraits(active ? .isSelected : [])
     }
 }
@@ -380,6 +412,7 @@ private struct ManualNode: View {
             }.padding(.horizontal, 18).padding(.vertical, 4).dashboardCard()
             Text(invalid ? "请检查地址和端口。用户名和密码需同时填写或同时留空。" : "仅本次运行有效，退出后需重新添加。")
                 .foregroundStyle(invalid ? XDialPalette.danger : XDialPalette.textSecondary).font(.caption)
+                .contentTransition(.opacity).interactionMotion(LocalMotion.release, value: invalid)
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }.buttonStyle(LocalActionStyle()).keyboardShortcut(.cancelAction)

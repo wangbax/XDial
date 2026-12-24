@@ -22,7 +22,8 @@ struct LocalPowerButton: View {
             .foregroundStyle(available ? ink : XDialPalette.disabled)
             .background(available ? fill : XDialPalette.divider, in: Capsule())
             .contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(!available)
+        }.buttonStyle(LocalPressStyle()).disabled(!available)
+            .interactionMotion(LocalMotion.release, value: model.actionTitle)
     }
 }
 
@@ -90,10 +91,13 @@ struct LocalInspector: View {
                                 .toggleStyle(.switch).controlSize(.small).disabled(model.locked)
                         }
                     }
-                    if model.needsUpstream { upstream }
+                    if model.needsUpstream { upstream.transition(.opacity.combined(with: .offset(y: -6))) }
                     localAddress
                 }
                 .font(.system(size: 12)).padding(.horizontal, 13).padding(.bottom, 12)
+                .interactionMotion(LocalMotion.disclosure, value: model.mode)
+                .interactionMotion(LocalMotion.release, value: model.useTUN)
+                .interactionMotion(LocalMotion.disclosure, value: model.needsUpstream)
             }
             VStack(alignment: .leading, spacing: 9) {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
@@ -107,6 +111,7 @@ struct LocalInspector: View {
              .background(XDialPalette.surface)
         }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .interactionMotion(LocalMotion.release, value: model.message != nil)
         .onDisappear { reset?.cancel() }
     }
 
@@ -151,7 +156,7 @@ struct LocalInspector: View {
                 } label: {
                     Label("开启 Wi-Fi 自动识别", systemImage: "wifi")
                         .font(.system(size: 12, weight: .medium)).foregroundStyle(XDialPalette.accent)
-                }.buttonStyle(.plain).accessibilityLabel("开启 Wi-Fi 自动识别")
+                }.buttonStyle(LocalPressStyle()).accessibilityLabel("开启 Wi-Fi 自动识别")
                 Text("macOS 需要位置权限才能读取 Wi-Fi 名称。").font(.caption)
                     .foregroundStyle(XDialPalette.textSecondary)
             } else if model.hasWiFiRules && model.wifiAccess == .unavailable {
@@ -163,7 +168,7 @@ struct LocalInspector: View {
                 } label: {
                     Text(saved ? "取消当前 Wi-Fi 的公司标记" : "将当前 Wi-Fi 设为公司网络")
                         .foregroundStyle(XDialPalette.accent)
-                }.buttonStyle(.plain).disabled(model.connecting)
+                }.buttonStyle(LocalPressStyle()).disabled(model.connecting)
                     .help("仅在本机记住此 Wi-Fi，之后自动切换公司场景。")
             }
         }
@@ -240,12 +245,13 @@ struct LocalInspector: View {
             }
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: copied == scheme ? "checkmark" : "doc.on.doc")
-                Text(copied == scheme ? "已复制" : name)
-            }.frame(maxWidth: .infinity).frame(height: 29)
+                Image(systemName: copied == scheme ? "checkmark" : "doc.on.doc").contentTransition(.opacity)
+                Text(copied == scheme ? "已复制" : name).contentTransition(.opacity)
+            }.interactionMotion(LocalMotion.release, value: copied == scheme)
+                .frame(maxWidth: .infinity).frame(height: 29)
                 .foregroundStyle(XDialPalette.accent)
                 .background(XDialPalette.accent.opacity(0.08), in: Capsule())
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel("复制 \(name)").help("复制 \(scheme)://\(model.address)")
+        }.buttonStyle(LocalPressStyle()).accessibilityLabel("复制 \(name)").help("复制 \(scheme)://\(model.address)")
     }
 }
