@@ -5,14 +5,14 @@ struct LocalPowerButton: View {
     var compact = false
 
     var body: some View {
-        let available = !model.applyingProxy && (model.running || model.canStart)
+        let available = model.canToggle
         let fill = model.running ? XDialPalette.danger.opacity(0.1) : XDialPalette.primaryAction
         let ink = model.running ? XDialPalette.danger : XDialPalette.surface
         Button {
             if model.running { model.stop() } else { model.start() }
         } label: {
             HStack(spacing: 6) {
-                if model.connecting { ProgressView().controlSize(.small) }
+                if model.busy { ProgressView().controlSize(.small) }
                 else { Image(systemName: "power").accessibilityHidden(true) }
                 Text(model.actionTitle)
             }
@@ -72,7 +72,7 @@ struct LocalInspector: View {
                                 Spacer()
                                 Toggle("系统代理联动", isOn: Binding(get: { model.linked }, set: model.setProxyLink))
                                     .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                                    .disabled(model.applyingProxy || model.connecting || (!model.running && !model.linked))
+                                    .disabled(model.busy || (!model.running && !model.linked))
                                     .help("仅联动已指向此地址的 HTTP、HTTPS 和 SOCKS 代理。关闭联动后可修改端口。")
                             }.frame(height: 20)
                         }
@@ -168,7 +168,7 @@ struct LocalInspector: View {
                 } label: {
                     Text(saved ? "取消当前 Wi-Fi 的公司标记" : "将当前 Wi-Fi 设为公司网络")
                         .foregroundStyle(XDialPalette.accent)
-                }.buttonStyle(LocalPressStyle()).disabled(model.connecting)
+                }.buttonStyle(LocalPressStyle()).disabled(model.busy)
                     .help("仅在本机记住此 Wi-Fi，之后自动切换公司场景。")
             }
         }

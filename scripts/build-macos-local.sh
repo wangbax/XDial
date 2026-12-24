@@ -3,6 +3,31 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 make libbox-macos-xcframework
+
+build_client() {
+    swiftc -O -target "$(uname -m)-apple-macos15.0" -D XDIAL_LOCAL \
+        -F build/frameworks/macos/Libbox.xcframework/macos-arm64_x86_64 \
+        -framework Libbox -framework Foundation -framework Security \
+        -framework SystemConfiguration -framework IOKit -framework Network \
+        -lresolv -lz -lc++ \
+        macos/Shared/{JSONValue,ProviderDiagnosticsIPC,LineAddressFamily,NetworkEpochSwitchCoordinator}.swift \
+        apple/ClientIdentity.swift apple/Home/ScenarioSelectionPolicy.swift \
+        macos/Sources/XDial/{Models,XDialPalette,XDialBrandPalette,RotaryDial}.swift \
+        macos/Sources/XDial/{ApplicationLaunchPolicy,SettingsDockProxyProtocol,SettingsDockProxyCoordinator}.swift \
+        macos/Sources/XDial/{StandaloneLineLatencyService,SettingsSearchField,LineDiagnosticsView}.swift \
+        macos/Sources/XDial/{WiFiSSIDMonitor,WiFiSSIDAccessPolicy,WiFiLinkState}.swift \
+        "$@"
+}
+
+if [[ "${1:-}" == --test-lifecycle ]]; then
+    sources=()
+    for file in macos/Local/*.swift; do
+        [[ "$file" == macos/Local/LocalApplication.swift ]] || sources+=("$file")
+    done
+    build_client "${sources[@]}" macos/LocalTests/LocalProxyLifecycleTests.swift -o build/local-lifecycle-tests
+    exec build/local-lifecycle-tests
+fi
+
 output=build/personal
 if [[ -n "${XDIAL_PRIVATE_CONFIG_DIR:-}" ]]; then
     umask 077
@@ -56,18 +81,7 @@ swiftc -O -target "$(uname -m)-apple-macos15.0" \
     macos/SettingsDockUI/main.swift -o "$dock/Contents/MacOS/XDialDock"
 codesign --force --sign - --timestamp=none "$dock"
 
-swiftc -O -target "$(uname -m)-apple-macos15.0" -D XDIAL_LOCAL \
-    -F build/frameworks/macos/Libbox.xcframework/macos-arm64_x86_64 \
-    -framework Libbox -framework Foundation -framework Security \
-    -framework SystemConfiguration -framework IOKit -framework Network \
-    -lresolv -lz -lc++ \
-    macos/Shared/{JSONValue,ProviderDiagnosticsIPC,LineAddressFamily,NetworkEpochSwitchCoordinator}.swift \
-    apple/ClientIdentity.swift apple/Home/ScenarioSelectionPolicy.swift \
-    macos/Sources/XDial/{Models,XDialPalette,XDialBrandPalette,RotaryDial}.swift \
-    macos/Sources/XDial/{ApplicationLaunchPolicy,SettingsDockProxyProtocol,SettingsDockProxyCoordinator}.swift \
-    macos/Sources/XDial/{StandaloneLineLatencyService,SettingsSearchField,LineDiagnosticsView}.swift \
-    macos/Sources/XDial/{WiFiSSIDMonitor,WiFiSSIDAccessPolicy,WiFiLinkState}.swift \
-    macos/Local/*.swift -o "$app/Contents/MacOS/XDial"
+build_client macos/Local/*.swift -o "$app/Contents/MacOS/XDial"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
 echo "Built $app"

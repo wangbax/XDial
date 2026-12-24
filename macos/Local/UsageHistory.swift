@@ -63,5 +63,9 @@ final class UsageHistory: ObservableObject {
     }
 
     func dismissError() { error = nil }
-    func finish() { queue.sync {} }
+    func finish() async {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume() }
+        }
+    }
 }

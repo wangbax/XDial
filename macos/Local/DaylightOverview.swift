@@ -7,6 +7,7 @@ extension LocalProxyModel {
     }
 
     var connectionTitle: String {
+        if stopping { return statusTitle }
         if applyingProxy { return "更新中" }
         guard running, !requiresVPN else { return statusTitle }
         if useTUN { return "TUN 运行中" }
@@ -14,7 +15,7 @@ extension LocalProxyModel {
     }
 
     var statusColor: Color {
-        if connecting || applyingProxy { return XDialPalette.progress }
+        if busy { return XDialPalette.progress }
         if !running { return XDialPalette.textSecondary }
         if requiresVPN && !vpnReady { return XDialPalette.warning }
         return systemProxyActive || useTUN ? XDialPalette.success : XDialPalette.proxyOnly
@@ -112,7 +113,7 @@ struct DaylightOverview: View {
     private var power: some View {
         HStack(spacing: 13) {
             HStack(spacing: 8) {
-                if model.connecting || model.applyingProxy {
+                if model.busy {
                     ProgressView().controlSize(.small)
                 } else {
                     Circle().fill(model.statusColor).frame(width: 8, height: 8)
@@ -125,7 +126,7 @@ struct DaylightOverview: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "power")
-                    Text(model.running ? "断开" : model.actionTitle)
+                    Text(model.running && !model.busy ? "断开" : model.actionTitle)
                 }
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(model.running ? XDialPalette.danger : XDialPalette.surface)
@@ -133,7 +134,7 @@ struct DaylightOverview: View {
                 .background(model.running ? XDialPalette.danger.opacity(0.09) : XDialPalette.primaryAction, in: Capsule())
                 .contentShape(Capsule())
             }
-            .buttonStyle(LocalPressStyle()).disabled(model.applyingProxy || (!model.running && !model.canStart))
+            .buttonStyle(LocalPressStyle()).disabled(!model.canToggle)
             .accessibilityLabel(model.actionTitle).help(model.actionTitle)
         }
         .padding(.leading, 20).padding(.trailing, 6).frame(height: 43)

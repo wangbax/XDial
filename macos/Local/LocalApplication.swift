@@ -13,6 +13,8 @@ final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
     private let dock = SettingsDockProxyCoordinator.shared
     private var item: NSStatusItem!
     private var window: NSWindow?
+    private var awaitingTermination = false
+    private var terminationApproved = false
 
     static func main() {
         let app = NSApplication.shared
@@ -66,13 +68,14 @@ final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         item.button?.image = image
         item.button?.toolTip = running ? "XDial · \(model.useTUN ? "TUN · " : "")\(model.address)" : "XDial"
         let menu = NSMenu()
+        menu.autoenablesItems = false
         menu.addItem(withTitle: "显示 XDial 控制面板", action: #selector(showWindow), keyEquivalent: "")
         menu.addItem(.separator())
         if running {
             menu.addItem(withTitle: "复制 SOCKS5h 地址", action: #selector(copySOCKS), keyEquivalent: "")
             menu.addItem(withTitle: "复制 HTTP 地址", action: #selector(copyHTTP), keyEquivalent: "")
         }
-        menu.addItem(withTitle: model.actionTitle, action: #selector(toggle), keyEquivalent: "")
+        menu.addItem(withTitle: model.actionTitle, action: #selector(toggle), keyEquivalent: "").isEnabled = !model.busy
         menu.addItem(.separator())
         menu.addItem(withTitle: "退出 XDial", action: #selector(quit), keyEquivalent: "q")
         for entry in menu.items where !entry.isSeparatorItem { entry.target = self }
@@ -123,6 +126,7 @@ final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
     }
 
     @objc private func toggle() {
+        guard !model.busy else { return }
         if model.running { model.stop() } else { model.start() }
         if model.useTUN || model.message != nil || model.showVPNLogin || (!model.locked && !model.canStart) { showWindow() }
     }
@@ -130,17 +134,20 @@ final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
     @objc private func copyHTTP() { model.copyAddress("http") }
     @objc private func quit() { NSApp.terminate(nil) }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !model.applyingProxy else { return .terminateCancel }
-        model.stop()
-        if model.running {
-            showWindow()
-            return .terminateCancel
+        if terminationApproved { return .terminateNow }
+        guard !awaitingTermination else { return .terminateCancel }
+        // As in XDialApp, leave AppKit's nested quit loop so MainActor can
+        // finish the pending operation, then request the final exit once.
+        awaitingTermination = true
+        Task {
+            terminationApproved = await model.prepareForTermination()
+            awaitingTermination = false
+            if terminationApproved { sender.terminate(nil) } else { showWindow() }
         }
-        return .terminateNow
+        return .terminateCancel
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        model.usage.finish()
         dock.dismiss()
     }
 }

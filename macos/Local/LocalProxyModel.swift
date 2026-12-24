@@ -51,15 +51,45 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     @Published private(set) var scenarios: [CompanyScenario] = []
     @Published var scenarioID = ""
     @Published var showVPNLogin = false
-    @Published private(set) var connecting = false
     @Published private(set) var vpnReady = false
 
     @Published private(set) var linkedServices = Set(UserDefaults.standard.stringArray(forKey: "linkedProxyServices") ?? [])
     @Published private(set) var systemProxyActive = false
-    @Published private(set) var applyingProxy = false
+    private enum Operation { case connecting, linking, stopping }
+    @Published private var operation: Operation?
+    private var operationTask: Task<Void, Never>?
+    @Published private var quitting = false
+    var connecting: Bool { operation == .connecting }
+    var applyingProxy: Bool { operation == .linking }
+    var stopping: Bool { operation == .stopping }
+    var busy: Bool { operation != nil || quitting }
+    var canToggle: Bool { !busy && (running || canStart) }
+
+    // Claim the operation before yielding, including clicks from the menu bar.
+    private func perform(_ kind: Operation, _ work: @escaping @MainActor () async -> Void) {
+        guard operation == nil else { return }
+        operation = kind
+        operationTask = Task {
+            await work()
+            operation = nil
+            operationTask = nil
+            stateChanged?()
+        }
+        stateChanged?()
+    }
+
+    typealias ProxyChange = @Sendable (Bool, Int, Set<String>?) throws -> Set<String>
+    private let changeProxy: ProxyChange
+    init(usage: UsageHistory? = nil, changeProxy: @escaping ProxyChange = {
+        try LocalSystemProxy.setEnabled($0, port: $1, services: $2)
+    }) {
+        self.usage = usage ?? UsageHistory()
+        self.changeProxy = changeProxy
+    }
     private var ownedServices = Set<String>()
     var linked: Bool { !linkedServices.isEmpty }
     var proxySummary: String {
+        if stopping { return useTUN ? "正在释放虚拟网卡和临时网络设置…" : "正在断开代理…" }
         if useTUN {
             if let tunnel { return "TUN · \(tunnel.interfaceName()) · 临时路由和 DNS 已启用" }
             return connecting ? "请在 macOS 中授权，随后会检查网卡收发、外网和 DNS。" : "需要管理员授权。网络检查失败时自动撤销接管。"
@@ -73,7 +103,8 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     }
 
     private(set) var startedAt: Date?
-    let usage = UsageHistory()
+    let usage: UsageHistory
+    private var usageClearedDuringShutdown = false
 
     func collectUsage() {
         if let engine { usage.collect(engine.drainLocalUsage()) }
@@ -82,6 +113,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     func clearUsage() {
         // Discard the unflushed interval too. Subsequent bytes from ongoing
         // connections still belong to the new history.
+        if stopping && engine == nil { usageClearedDuringShutdown = true }
         _ = engine?.drainLocalUsage()
         usage.clear()
     }
@@ -98,12 +130,14 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     var usesAI: Bool { mode == .ai || (mode == .company && includeAI) }
     var needsUpstream: Bool { mode == .myIP || usesAI || (mode == .automatic && selection?.usesMyIP == true) }
     var requiresVPN: Bool { (mode == .company || mode == .automatic) && currentScenario?.vpn == true }
-    var locked: Bool { running || connecting || applyingProxy }
+    var locked: Bool { running || busy }
     var canStart: Bool {
         !locked && (!needsUpstream || upstream != nil) && (mode != .company || currentScenario != nil)
             && (mode != .automatic || selection != nil)
     }
     var actionTitle: String {
+        if stopping { return "正在停止…" }
+        if applyingProxy { return "正在更新代理…" }
         if connecting { return "正在连接…" }
         if mode == .automatic && !running && selection == nil { return "等待识别网络" }
         if useTUN { return running ? "停止 TUN" : (requiresVPN ? "连接 VPN 和 TUN" : "启动 TUN") }
@@ -111,6 +145,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
         return requiresVPN ? "连接公司 VPN" : "启动代理"
     }
     var statusTitle: String {
+        if stopping { return "停止中" }
         if connecting { return "连接中" }
         guard running else { return "未启动" }
         if requiresVPN { return vpnReady ? "公司 VPN 已连接" : "VPN 暂不可用" }
@@ -234,6 +269,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
 
     func connect(username: String = "", password: String = "") {
         showVPNLogin = false
+        guard !busy else { return }
         if mode == .automatic, running, let pendingLogin {
             guard pendingLogin.network == readNetwork() else { requestSurvey(); return }
             credentials = (username, password)
@@ -279,9 +315,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
             profileJSON = ""
         }
         message = nil
-        connecting = true
-        stateChanged?()
-        Task { [self] in
+        perform(.connecting) { [self] in
             let (started, session, failure) = await Task.detached(priority: .userInitiated) {
                 () -> (LibboxLibbox?, LibboxLocalTunnel?, String?) in
                 var error: NSError?
@@ -310,8 +344,6 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
                 }
                 return (box, nil, nil)
             }.value
-            connecting = false
-            defer { stateChanged?() }
             guard let started else {
                 if useTUN { message = failure ?? "TUN 启动失败，请检查授权与网络设置。"; return }
                 message = vpn ? "公司 VPN 连接失败，请检查账号、网络和本机端口。" : "启动失败，请检查端口、线路和场景设置。"
@@ -326,21 +358,26 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
             diagnosticTransaction = UUID().uuidString
             portText = String(port)
             UserDefaults.standard.set(portText, forKey: "listenPort")
-            if linked && !useTUN { setProxyLink(true) }
-            systemProxyActive = LocalSystemProxy.active(port: port)
+            if linked && !useTUN && !quitting {
+                operation = .linking
+                stateChanged?()
+                await updateLink(true, port: port)
+            } else {
+                systemProxyActive = LocalSystemProxy.active(port: port)
+            }
             monitor = Task { [weak self] in
                 var ticks = 0
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(2)) } catch { return }
                     guard let self, let engine = self.engine else { return }
+                    if self.busy { continue }
                     ticks += 1
                     if ticks == 5 {
                         self.collectUsage()
                         ticks = 0
                     }
                     if !engine.isRunning() || self.tunnel?.healthy() == false {
-                        self.stop()
-                        self.message = self.useTUN ? "TUN 连接或 DNS 检查失败，已停止接管。可切回系统代理。" : "连接已中断，请重新启动。"
+                        self.stop(reason: self.useTUN ? "TUN 连接或 DNS 检查失败，已停止接管。可切回系统代理。" : "连接已中断，请重新启动。")
                         return
                     }
                     if self.requiresVPN { self.vpnReady = engine.companyVPNReady() }
@@ -352,63 +389,90 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     }
 
     func setProxyLink(_ enable: Bool) {
-        guard !useTUN, !applyingProxy, let port = Int(portText), running || !enable else { return }
+        guard !useTUN, !busy, let port = Int(portText), running || !enable else { return }
+        perform(.linking) { [self] in await updateLink(enable, port: port) }
+    }
+
+    private func updateLink(_ enable: Bool, port: Int) async {
+        guard await applyProxy(enable, port: port) else { return }
         if enable {
-            guard applyProxy(true, port: port) else { return }
             if !linked { linkedServices = ownedServices }
         } else {
-            guard applyProxy(false, port: port) else { return }
             linkedServices = []
         }
         UserDefaults.standard.set(Array(linkedServices), forKey: "linkedProxyServices")
         message = nil
     }
 
-    private func applyProxy(_ enable: Bool, port: Int) -> Bool {
+    private func applyProxy(_ enable: Bool, port: Int) async -> Bool {
         if !enable && ownedServices.isEmpty { return true }
-        applyingProxy = true
-        defer {
-            systemProxyActive = LocalSystemProxy.active(port: port)
-            applyingProxy = false
-        }
-        do {
-            let scope = enable ? (linked ? linkedServices : nil) : ownedServices
-            let services = try LocalSystemProxy.setEnabled(enable, port: port, services: scope)
+        let scope = enable ? (linked ? linkedServices : nil) : ownedServices
+        let (services, active) = await Task.detached(priority: .userInitiated) { [changeProxy] in
+            let services = try? changeProxy(enable, port, scope)
+            return (services, LocalSystemProxy.active(port: port))
+        }.value
+        systemProxyActive = active
+        if let services {
             if enable && services.isEmpty {
                 message = "没有匹配的网络服务。请先将 HTTP、HTTPS 和 SOCKS 代理都设为本机地址。"
                 return false
             }
             ownedServices = services
             return true
-        } catch {
+        } else {
             message = enable ? "未能启用系统代理，请检查网络设置。本机端口仍可使用。"
                              : "未能关闭系统代理，已保留本机监听。请检查网络设置后重试。"
             return false
         }
     }
 
-    func stop() {
-        guard !applyingProxy, let engine, let port = Int(portText), applyProxy(false, port: port) else { return }
-        systemProxyActive = false
-        credentials = nil
-        pendingLogin = nil
-        showVPNLogin = false
-        monitor?.cancel()
-        monitor = nil
-        vpnReady = false
-        do {
-            if let tunnel { try tunnel.stop() } else { try engine.stop() }
-            message = nil
-        } catch {
-            message = "停止时遇到错误，请退出并重新打开。"
+    func stop(reason: String? = nil) {
+        guard let engine, let port = Int(portText) else { return }
+        perform(.stopping) { [self, tunnel] in
+            // Keep serving requests until every owned proxy is safely released.
+            guard await applyProxy(false, port: port) else { return }
+            systemProxyActive = false
+            credentials = nil
+            pendingLogin = nil
+            showVPNLogin = false
+            monitor?.cancel()
+            monitor = nil
+            survey?.cancel()
+            vpnReady = false
+            // Polling views must not acquire the engine's locks during teardown.
+            self.tunnel = nil
+            self.engine = nil
+            usageClearedDuringShutdown = false
+            let (failed, batch) = await Task.detached(priority: .userInitiated) {
+                var failed = false
+                do {
+                    if let tunnel { try tunnel.stop() } else { try engine.stop() }
+                } catch { failed = true }
+                return (failed, engine.drainLocalUsage())
+            }.value
+            if !usageClearedDuringShutdown { usage.collect(batch) }
+            message = failed ? "停止时遇到错误，请退出并重新打开。" : reason
+            startedAt = nil
+            diagnosticTransaction = nil
+            if mode == .automatic && !quitting { configureAutomaticSelection() }
         }
-        collectUsage()
-        self.tunnel = nil
-        self.engine = nil
-        startedAt = nil
-        diagnosticTransaction = nil
-        if mode == .automatic { configureAutomaticSelection() }
-        stateChanged?()
+    }
+
+    func prepareForTermination() async -> Bool {
+        quitting = true
+        let alreadyStopping = stopping
+        await operationTask?.value
+        if running && !alreadyStopping {
+            stop()
+            await operationTask?.value
+        }
+        guard !running else {
+            quitting = false
+            stateChanged?()
+            return false
+        }
+        await usage.finish()
+        return true
     }
 
     func copyAddress(_ scheme: String) {
@@ -461,7 +525,7 @@ extension LocalProxyModel {
     func isOfficeKey(_ key: String) -> Bool { officeKeys.contains(key) }
 
     func setOfficeWiFi(_ key: String, enabled: Bool) {
-        guard mode == .automatic, !connecting, key == editableOfficeKey, lastNetwork == readNetwork() else { return }
+        guard mode == .automatic, !busy, key == editableOfficeKey, lastNetwork == readNetwork() else { return }
         if enabled { officeKeys.insert(key) } else { officeKeys.remove(key) }
         UserDefaults.standard.set(officeKeys.sorted(), forKey: "officeWiFiKeys")
         requestSurvey()
@@ -503,7 +567,7 @@ extension LocalProxyModel {
     }
 
     private func surveyNetwork() async {
-        guard mode == .automatic, !connecting, !showVPNLogin, !applyingProxy else { return }
+        guard mode == .automatic, !busy, !showVPNLogin else { return }
         guard let network = readNetwork() else {
             surveyStatus = running ? "等待网络恢复，保留当前场景" : "等待网络连接"
             if !running { selection = nil }
@@ -522,14 +586,14 @@ extension LocalProxyModel {
             surveyStatus = "正在识别网络…"
             do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
         }
-        guard !Task.isCancelled, network == readNetwork(), !connecting, !showVPNLogin else { return }
+        guard !Task.isCancelled, !busy, network == readNetwork(), !showVPNLogin else { return }
         surveyDue = Date().addingTimeInterval(300)
         let region = await Task.detached(priority: .utility) { () -> String? in
             var error: NSError?
             let code = LibboxProbeLocalRegion(network.dns, network.interface, &error)
             return error == nil ? code : nil
         }.value
-        guard !Task.isCancelled, mode == .automatic, !connecting, !showVPNLogin,
+        guard !Task.isCancelled, mode == .automatic, !busy, !showVPNLogin,
               session == diagnosticTransaction, network == readNetwork() else { requestSurvey(); return }
         guard let target = LocalSelection.choose(network: network, region: region, scenarios: scenarios) else {
             surveyStatus = running ? "出口识别失败，保留当前场景并重试" : "暂时无法识别出口，稍后重试"
@@ -571,8 +635,8 @@ extension LocalProxyModel {
                 return true
             } catch { return false }
         }.value
-        guard !Task.isCancelled, diagnosticTransaction == session, readNetwork() == network else {
-            if prepared { try? engine.abortPreparedSwitch() }
+        guard !Task.isCancelled, !busy, diagnosticTransaction == session, readNetwork() == network else {
+            if prepared { await Task.detached { try? engine.abortPreparedSwitch() }.value }
             requestSurvey()
             return
         }

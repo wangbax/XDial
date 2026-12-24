@@ -87,7 +87,7 @@ struct LocalUsageTests {
         writer.resize(2)
         writer.clear()
         writer.collect(batch)
-        writer.finish()
+        await writer.finish()
         let final = try await writer.read(.init(period:.all))
         precondition(final.total.down == 400 && final.total.up == 77 && final.limitMB == 2)
         print("LocalUsageTests passed")
