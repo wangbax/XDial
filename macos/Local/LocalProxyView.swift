@@ -28,7 +28,7 @@ private enum DashboardTab: String, CaseIterable {
 }
 
 struct LocalProxyView: View {
-    private static let dial: NSImage = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
+    static let dial: NSImage = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
         .flatMap { NSImage(contentsOf: $0) } ?? NSApp.applicationIconImage
 
     @ObservedObject var model: LocalProxyModel
@@ -132,16 +132,23 @@ struct LocalProxyView: View {
                 searching = true
             }.keyboardShortcut("f").hidden()
         }
-        .task(id: sampling ? model.diagnosticTransaction : nil) {
-            traffic = LocalTraffic()
-            guard sampling, model.running else { return }
-            while !Task.isCancelled {
-                now = Date()
-                if let snapshot = model.trafficSnapshot() {
-                    traffic.sample(snapshot.totals, at: ProcessInfo.processInfo.systemUptime,
-                                   directBytes: snapshot.directBytes, region: model.selection?.region ?? "")
-                }
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+        .onReceive(model.liveTraffic) { value in
+            if sampling { traffic = value; now = Date() }
+        }
+        .onChange(of: sampling) { _, enabled in
+            if enabled { traffic = model.liveTraffic.value; now = Date() }
+        }
+        .onChange(of: model.dashboardRequest, initial: true) { _, request in
+            guard let request else { return }
+            model.dashboardRequest = nil
+            showingPanel = false
+            query = ""
+            switch request {
+            case .home: section = .home
+            case .usage: section = .usage
+            case .routes: section = .routes
+            case .lines: settingsTab = .lines; section = .configuration
+            case .controls: showingPanel = true
             }
         }
     }

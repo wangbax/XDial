@@ -8,10 +8,11 @@ func appLog(_ message: String) {
 
 @main
 @MainActor
-final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate, NSPopoverDelegate {
     private let model = LocalProxyModel()
     private let dock = SettingsDockProxyCoordinator.shared
     private var item: NSStatusItem!
+    private let popover = NSPopover()
     private var window: NSWindow?
     private var awaitingTermination = false
     private var terminationApproved = false
@@ -27,6 +28,12 @@ final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         dock.activationRequested = { [weak self] in self?.showWindow() }
         installKeyboardCommands()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.button?.target = self
+        item.button?.action = #selector(statusClicked)
+        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        item.button?.setAccessibilityLabel("XDial")
+        popover.behavior = .transient
+        popover.delegate = self
         model.stateChanged = { [weak self] in self?.updateMenu() }
         model.loginRequested = { [weak self] in self?.showWindow() }
         VPNClientIdentity.configure()
@@ -66,22 +73,52 @@ final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         image.isTemplate = true
         item.button?.image = image
         item.button?.toolTip = running ? "XDial · \(model.useTUN ? "TUN · " : "")\(model.address)" : "XDial"
+    }
+
+    @objc private func statusClicked() {
+        guard let button = item.button else { return }
+        if let event = NSApp.currentEvent, event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
+            popover.performClose(nil)
+            quickMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY), in: button)
+            return
+        }
+        if popover.isShown { popover.performClose(nil); return }
+        let panel = LocalMenuPanel(model: model, open: { [weak self] destination in
+            self?.model.dashboardRequest = destination
+            self?.showWindow()
+        }, toggle: { [weak self] in self?.toggle() }, quit: { [weak self] in self?.quit() })
+        let host = NSHostingController(rootView: panel)
+        popover.contentViewController = host
+        popover.contentSize = host.view.fittingSize
+        popover.animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        button.highlight(true)
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        guard !popover.isShown else { return }
+        item.button?.highlight(false)
+        popover.contentViewController = nil
+    }
+
+    private func quickMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.addItem(withTitle: "显示 XDial 控制面板", action: #selector(showWindow), keyEquivalent: "")
         menu.addItem(.separator())
-        if running {
+        if model.running {
             menu.addItem(withTitle: "复制 SOCKS5h 地址", action: #selector(copySOCKS), keyEquivalent: "")
             menu.addItem(withTitle: "复制 HTTP 地址", action: #selector(copyHTTP), keyEquivalent: "")
         }
-        menu.addItem(withTitle: model.actionTitle, action: #selector(toggle), keyEquivalent: "").isEnabled = !model.busy
+        menu.addItem(withTitle: model.actionTitle, action: #selector(toggle), keyEquivalent: "").isEnabled = model.canToggle
         menu.addItem(.separator())
         menu.addItem(withTitle: "退出 XDial", action: #selector(quit), keyEquivalent: "q")
         for entry in menu.items where !entry.isSeparatorItem { entry.target = self }
-        item.menu = menu
+        return menu
     }
 
     @objc private func showWindow() {
+        if popover.isShown { popover.performClose(nil) }
         if window == nil {
             let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1050, height: 708),
                                  styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
@@ -131,7 +168,7 @@ final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
     }
     @objc private func copySOCKS() { model.copyAddress("socks5h") }
     @objc private func copyHTTP() { model.copyAddress("http") }
-    @objc private func quit() { NSApp.terminate(nil) }
+    @objc private func quit() { popover.performClose(nil); NSApp.terminate(nil) }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if terminationApproved { return .terminateNow }
         guard !awaitingTermination else { return .terminateCancel }

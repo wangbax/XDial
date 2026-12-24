@@ -38,12 +38,13 @@ ICMP 不在其接管范围内，`ping` 不经过 XDial 的规则裁决。
 - 网络控制从右侧滑入，点击按钮、切换页面和展开分流规则都有简短反馈。复制域名成功后，复制按钮会短暂显示对勾。启用 macOS「系统设置 → 辅助功能 → 显示 → 减少动态效果」可关闭面板滑动和按钮缩放。
 - 点阵地图离线绘制，标记代表自动场景检测到的直连出口地区。标记不提供设备定位或 MyIP 节点位置。手动模式或未知地区不显示标记。底图使用 [Natural Earth 公有领域数据](https://www.naturalearthdata.com/about/terms-of-use/)，可用 [生成脚本](scripts/generate-local-map.py) 重建。
 - 检测到直连上传或下载时，光点沿弧线飞向当前出口，抵达后圆环向外扩散。每秒最多触发一次，空闲时恢复静态。MyIP、其他 SOCKS5 和公司 VPN 流量不会点亮直连出口。开启「减少动态效果」后仅显示静态地图。
-- 概览统计本次启动后经 XDial 转发的流量。面板显示流量时每秒采样，蓝色表示下载，琥珀色表示上传。最多保留 60 个采样点。关闭面板后累计流量和运行时长继续计算，重新打开时图表从头绘制。查看概览不会开启连接日志。
+- **菜单栏**　点击拨号盘即可查看本次流量、运行时长、直连出口、场景和线路。蓝色下载条和琥珀色上传条共用最近 60 次采样的最高速度作为满格刻度，左侧为累计流量，右侧为实时速度。青绿色条显示本次直连流量占比。点「流量统计」可查看域名和出口明细。
+- 代理运行时，菜单栏和概览共用每秒一次的采样，内存中保留最近 60 个点。关闭控制面板后继续采样，重新打开即可看到近期趋势。停止代理会重置本次计数，历史统计仍保留。查看速度不会开启连接日志。
 - 点击左侧「统计」或概览中的「本次流量」。可查看今天、近 7 天、近 30 天或全部保留记录的上传、下载和总量，按域名搜索或按出口筛选。统计使用 XDial 实际转发的字节数，包含经 XDial 直连的流量。绕过 XDial 的连接不计入。
 - 独立版从安装此版本后开始统计。域名、出口和字节数按小时汇总到本机数据库，约每 10 秒保存一次，关闭面板后继续统计。无法取得域名的连接归入「未识别域名」。不保存 IP 地址、端口、完整网址或请求内容。连接日志仍单独管理。
 - 在「统计 → 存储」可将历史数据库上限从默认 50 MB 调整为 1–1024 MB。超限时按时间从旧到新清理，调低上限需要删除记录时会先确认。上限适用于提交后的数据库文件，写入时可能临时使用额外空间。「清空流量历史」清除全部时段和出口的记录，代理继续运行。
 - 「MyIP 代理」将进入本机端口的请求全部转给选中的 SOCKS5 上游。「AI 分流」可分别选择 OpenAI、Gemini、Claude 和其他请求的出口。停止后可切换模式。
-- 控制面板打开或最小化时，点击 Dock 中的 XDial 可找回窗口。关闭面板后 Dock 图标消失，代理继续运行。点击菜单栏的拨号盘，选择「显示 XDial 控制面板」即可重新打开。
+- 控制面板打开或最小化时，点击 Dock 中的 XDial 可找回窗口。关闭面板后 Dock 图标消失，代理继续运行。点菜单栏的拨号盘，选择「打开 XDial」即可重新打开。右键点拨号盘或按住 Control 点击可直接打开原有快捷菜单，复制地址、启停代理或退出。
 - 本地端口仅绑定回环地址，使用时无需认证，本机其他进程也可使用。单独配置过代理地址的应用需要自行恢复原设置。
 
 <details>
@@ -54,6 +55,8 @@ ICMP 不在其接管范围内，`ping` 不经过 XDial 的规则裁决。
 [分流规则](docs/verification/images/daylight-routes.jpg) · [流量统计](docs/verification/images/daylight-usage.jpg) · [AI 测速](docs/verification/images/daylight-speed.jpg) · [连接日志](docs/verification/images/daylight-history.jpg) · [网络控制](docs/verification/images/daylight-network.jpg)
 
 [代理线路](docs/verification/images/daylight-lines.jpg) · [场景配置](docs/verification/images/daylight-scenes.jpg)
+
+[菜单栏浅色预览](docs/verification/images/daylight-menu.png) · [菜单栏深色预览](docs/verification/images/daylight-menu-dark.png)
 
 ![直连出口活动示意，使用模拟流量](docs/verification/images/daylight-flow.gif)
 

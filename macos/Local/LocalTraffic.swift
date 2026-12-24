@@ -12,12 +12,19 @@ struct LocalTraffic {
 
     private(set) var pulses: [Pulse] = []
     private(set) var region = ""
-    private var directBytes: Int64 = 0
+    private(set) var directBytes: Int64 = 0
     private(set) var totals = ProviderTrafficSnapshot(downloadBytes: 0, uploadBytes: 0)
     private(set) var downloads: [Double] = []
     private(set) var uploads: [Double] = []
     private var sampledAt: TimeInterval?
     static let capacity = 60
+
+    var totalBytes: Double { Double(totals.downloadBytes) + Double(totals.uploadBytes) }
+    var peak: Double { max(1, downloads.max() ?? 0, uploads.max() ?? 0) }
+    var directShare: Double? {
+        // The two engine counters can advance between reads.
+        totalBytes > 0 ? min(1, max(0, Double(directBytes) / totalBytes)) : nil
+    }
 
     mutating func sample(_ snapshot: ProviderTrafficSnapshot, at now: TimeInterval,
                          directBytes: Int64 = 0, region: String = "") {

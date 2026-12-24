@@ -63,6 +63,12 @@ struct LocalProxyLifecycleTests {
         model.start()
         try await waitUntilIdle(model)
         precondition(model.running && loopback(port, Darwin.connect))
+        // The menu has a speed baseline even if the dashboard was never opened.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while model.liveTraffic.value.downloads.isEmpty {
+            precondition(ContinuousClock.now < deadline, "no traffic sample without dashboard")
+            try await Task.sleep(for: .milliseconds(40))
+        }
 
         // Quit during a failed release must keep the listener and allow retry.
         model.stop()
@@ -80,6 +86,7 @@ struct LocalProxyLifecycleTests {
         let tick = await Task { @MainActor in ProcessInfo.processInfo.systemUptime - start }.value
         try await waitUntilIdle(model)
         precondition(!model.running && model.canStart && model.linked && model.message == nil)
+        precondition(model.liveTraffic.value.downloads.isEmpty && model.liveTraffic.value.totalBytes == 0)
         precondition(releases.withLock { $0 } == 2 && !loopback(port, Darwin.connect))
         print(String(format: "Stop handler %.2f ms, next main actor task %.2f ms", elapsed * 1000, tick * 1000))
 

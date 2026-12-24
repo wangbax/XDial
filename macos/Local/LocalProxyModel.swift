@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Libbox
 import SwiftUI
 
@@ -124,11 +125,19 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
         usage.clear()
     }
 
-    func trafficSnapshot() -> (totals: ProviderTrafficSnapshot, directBytes: Int64)? {
+    // The menu and dashboard share one session baseline even when the window
+    // is closed. The one-second samples never drain the usage database.
+    let liveTraffic = CurrentValueSubject<LocalTraffic, Never>(LocalTraffic())
+    @Published var dashboardRequest: LocalDestination?
+
+    private func sampleTraffic() {
         guard let engine,
               let totals = try? JSONDecoder().decode(ProviderTrafficSnapshot.self, from: Data(engine.trafficTotals().utf8))
-        else { return nil }
-        return (totals, engine.localDirectBytes())
+        else { return }
+        var next = liveTraffic.value
+        next.sample(totals, at: ProcessInfo.processInfo.systemUptime,
+                    directBytes: engine.localDirectBytes(), region: selection?.region ?? "")
+        liveTraffic.send(next)
     }
 
     private var monitor: Task<Void, Never>?
@@ -409,6 +418,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
             vpnReady = vpn && started.companyVPNReady()
             startedAt = Date()
             diagnosticTransaction = UUID().uuidString
+            sampleTraffic()
             portText = String(port)
             UserDefaults.standard.set(portText, forKey: "listenPort")
             if linked && !useTUN && !quitting {
@@ -421,11 +431,13 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
             monitor = Task { [weak self] in
                 var ticks = 0
                 while !Task.isCancelled {
-                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
                     guard let self, let engine = self.engine else { return }
                     if self.busy { continue }
+                    self.sampleTraffic()
                     ticks += 1
-                    if ticks == 5 {
+                    guard ticks.isMultiple(of: 2) else { continue }
+                    if ticks == 10 {
                         self.collectUsage()
                         ticks = 0
                     }
@@ -507,6 +519,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
             message = failed ? "停止时遇到错误，请退出并重新打开。" : reason
             startedAt = nil
             diagnosticTransaction = nil
+            liveTraffic.send(LocalTraffic())
             if mode == .automatic && !quitting { configureAutomaticSelection() }
         }
     }

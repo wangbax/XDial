@@ -29,6 +29,13 @@ struct LocalTrafficTests {
         precondition(traffic.downloads.count == 60 && traffic.uploads.count == 60)
         precondition(traffic.downloads.first == 11 && traffic.downloads.last == 129)
         precondition(traffic.uploads.last == 1 && traffic.totals.downloadBytes == 4226)
+        precondition(traffic.peak == 129 && traffic.totalBytes == 4291)
+        var meters = LocalTraffic()
+        precondition(meters.directShare == nil && meters.peak == 1)
+        meters.sample(ProviderTrafficSnapshot(downloadBytes: 90, uploadBytes: 10), at: 1, directBytes: 63)
+        precondition(meters.directShare == 0.63)
+        meters.sample(ProviderTrafficSnapshot(downloadBytes: 91, uploadBytes: 40), at: 2, directBytes: 135)
+        precondition(meters.directShare == 1 && meters.peak == 30)
 
         precondition(LocalTraffic.quantity(0) == ("0", "B"))
         precondition(LocalTraffic.quantity(1500) == ("1.5", "KB"))

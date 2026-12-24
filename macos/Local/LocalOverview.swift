@@ -14,7 +14,7 @@ struct TrafficStrip: View {
                 let pitch = size.width / CGFloat(LocalTraffic.capacity)
                 let width = min(pitch * 0.57, 5)
                 let mid = size.height / 2
-                let peak = max(1, traffic.downloads.max() ?? 0, traffic.uploads.max() ?? 0)
+                let peak = traffic.peak
                 let gap = LocalTraffic.capacity - traffic.downloads.count
                 for i in 0..<LocalTraffic.capacity {
                     let x = pitch * (CGFloat(i) + 0.5) - width / 2
