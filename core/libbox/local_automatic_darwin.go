@@ -137,7 +137,7 @@ func StartAutomaticProxy(directory, scene, dnsJSON, country, nodeJSON, username,
 	if err != nil {
 		return nil, err
 	}
-	l := New(nil)
+	l := newLocalEngine()
 	l.platform.kernelRoutedUnderlay = true
 	if err = l.startLocalAutomatic(raw, vpn, username, password); err != nil {
 		return nil, err

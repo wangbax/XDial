@@ -1,12 +1,13 @@
 import SwiftUI
 
 private enum DashboardTab: String, CaseIterable {
-    case home = "网络概览", routes = "分流规则", latency = "AI 测速", log = "连接日志"
+    case home = "网络概览", routes = "分流规则", usage = "流量统计", latency = "AI 测速", log = "连接日志"
 
     var item: (symbol: String, title: String) {
         switch self {
         case .home: ("rectangle.grid.2x2.fill", "概览")
         case .routes: ("arrow.triangle.branch", "分流")
+        case .usage: ("chart.bar.fill", "统计")
         case .latency: ("gauge.with.dots.needle.50percent", "测速")
         case .log: ("list.bullet.rectangle", "日志")
         }
@@ -17,6 +18,7 @@ private enum DashboardTab: String, CaseIterable {
         case .routes where model == .myIP: "搜索线路、服务器或端口"
         case .routes where model == .company && !includeAI: "搜索公司场景"
         case .home, .routes: "搜索服务、域名或出口"
+        case .usage: "搜索统计中的域名"
         case .latency: "搜索服务或测速目标"
         case .log: "搜索连接域名或 IP"
         }
@@ -71,7 +73,8 @@ struct LocalProxyView: View {
                 }
                 if section == .home {
                     DaylightOverview(model: model, traffic: traffic, now: now,
-                                     showRules: { section = .routes }, showControls: { showingPanel = true })
+                                     showRules: { section = .routes }, showUsage: { section = .usage },
+                                     showControls: { showingPanel = true })
                 } else {
                     if stats {
                         TrafficStrip(traffic: traffic).frame(height: 66).dashboardCard().padding(.bottom, 14)
@@ -238,6 +241,9 @@ struct LocalProxyView: View {
         case .home: EmptyView()
         case .routes:
             LocalRoutes(model: model, query: query, showControls: { showingPanel = true })
+        case .usage:
+            UsageDashboard(history: model.usage, query: query, clear: model.clearUsage)
+                .onAppear { model.collectUsage() }
         case .latency:
             ServiceComparison(state: model, dashboardQuery: query).id(model.selectedID)
         case .log:

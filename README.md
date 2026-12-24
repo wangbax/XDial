@@ -28,11 +28,14 @@ ICMP 不在其接管范围内，`ping` 不经过 XDial 的规则裁决。
 在已配置 Go、gomobile 和 Xcode 的 Mac 上运行 `scripts/build-macos-local.sh`，生成 `build/personal/XDial.app`。安装前请备份同名应用。此构建使用本机 ad hoc 签名，支持 macOS 15 及以上版本，不安装网络扩展。默认只提供本机端口，系统代理联动需要手动开启。只有选择「TUN 模式」并授权后才会设置临时路由和 DNS。
 
 - 打开时尝试从本机 v2rayN 的运行配置读取 SOCKS5 出站，也可通过「选择线路」导入文件或手动添加。保存端口、分流选择、联动的网络服务标识及显示偏好，节点凭据只在内存中使用。读取后可退出 v2rayN，重新打开 XDial 仍需保留该配置文件。更换 v2rayN 节点后需停止代理，再选「重新读取 v2rayN」。
-- 控制面板默认打开浅色「概览」。地图下方可直接启停，点「分流规则」查看域名与出口，点「控制」修改代理设置。左侧可进入分流、测速和日志页。按 ⌘F 搜索当前页，从概览按 ⌘F 会直接搜索分流规则。右上角可切换明暗外观、置顶窗口或打开网络控制，右键点击外观按钮可恢复「跟随系统」。按 ⌘W 关闭面板，代理继续运行。
+- 控制面板默认打开浅色「概览」。地图下方可直接启停，点「分流规则」查看域名与出口，点「控制」修改代理设置。左侧可进入分流、统计、测速和日志页。按 ⌘F 搜索当前页，从概览按 ⌘F 会直接搜索分流规则。右上角可切换明暗外观、置顶窗口或打开网络控制，右键点击外观按钮可恢复「跟随系统」。按 ⌘W 关闭面板，代理继续运行。
 - 「分流」按服务显示出口，展开卡片即可复制域名。搜索会自动展开匹配项。「测速」手动开始，横条使用统一刻度，比较直连与所选线路的 HTTPS 响应时间。收到 HTTP 错误也会计时，无法由此判断模型生成速度。「日志」只保留本页打开期间最近 40 条连接，按域名或 IP 筛选时同步更新 TCP 与 UDP 计数。
 - 在任意页面点击左下角「控制」或右上角的侧栏按钮打开网络控制。按 Esc 或点面板外侧返回原页面。详情页右上角的图表按钮可收起流量条。
 - 点阵地图离线绘制，标记代表自动场景检测到的直连出口地区。标记不提供设备定位或 MyIP 节点位置。手动模式或未知地区不显示标记。底图使用 [Natural Earth 公有领域数据](https://www.naturalearthdata.com/about/terms-of-use/)，可用 [生成脚本](scripts/generate-local-map.py) 重建。
 - 概览统计本次启动后经 XDial 转发的流量。面板显示流量时每秒采样，蓝色表示下载，琥珀色表示上传。最多保留 60 个采样点。关闭面板后累计流量和运行时长继续计算，重新打开时图表从头绘制。查看概览不会开启连接日志。
+- 点击左侧「统计」或概览中的「本次流量」。可查看今天、近 7 天、近 30 天或全部保留记录的上传、下载和总量，按域名搜索或按出口筛选。统计使用 XDial 实际转发的字节数，包含经 XDial 直连的流量。绕过 XDial 的连接不计入。
+- 独立版从安装此版本后开始统计。域名、出口和字节数按小时汇总到本机数据库，约每 10 秒保存一次，关闭面板后继续统计。无法取得域名的连接归入「未识别域名」。不保存 IP 地址、端口、完整网址或请求内容。连接日志仍单独管理。
+- 在「统计 → 存储」可将历史数据库上限从默认 50 MB 调整为 1–1024 MB。超限时按时间从旧到新清理，调低上限需要删除记录时会先确认。上限适用于提交后的数据库文件，写入时可能临时使用额外空间。「清空流量历史」清除全部时段和出口的记录，代理继续运行。
 - 「MyIP 代理」将进入本机端口的请求全部转给选中的 SOCKS5 上游。「AI 分流」可分别选择 OpenAI、Gemini、Claude 和其他请求的出口。停止后可切换模式。
 - 控制面板打开或最小化时，点击 Dock 中的 XDial 可找回窗口。关闭面板后 Dock 图标消失，代理继续运行。点击菜单栏的拨号盘，选择「显示 XDial 控制面板」即可重新打开。
 - 本地端口仅绑定回环地址，使用时无需认证，本机其他进程也可使用。单独配置过代理地址的应用需要自行恢复原设置。
@@ -42,7 +45,7 @@ ICMP 不在其接管范围内，`ping` 不经过 XDial 的规则裁决。
 
 ![XDial 日间面板，显示直连出口、当前场景、实时流量与 AI 分流](docs/verification/images/daylight-dashboard.jpg)
 
-[分流规则](docs/verification/images/daylight-routes.jpg) · [AI 测速](docs/verification/images/daylight-speed.jpg) · [连接日志](docs/verification/images/daylight-history.jpg) · [网络控制](docs/verification/images/daylight-network.jpg)
+[分流规则](docs/verification/images/daylight-routes.jpg) · [流量统计](docs/verification/images/daylight-usage.jpg) · [AI 测速](docs/verification/images/daylight-speed.jpg) · [连接日志](docs/verification/images/daylight-history.jpg) · [网络控制](docs/verification/images/daylight-network.jpg)
 
 </details>
 

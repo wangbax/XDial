@@ -292,7 +292,7 @@ func startLocalTUN(directory, scenarioID, dnsJSON, profileJSON, username, passwo
 		return nil, err
 	}
 	defer unix.Close(fd) // The platform duplicates the descriptor for sing-tun.
-	t := &LocalTunnel{box: New(nil), peer: peer, iface: name}
+	t := &LocalTunnel{box: newLocalEngine(), peer: peer, iface: name}
 	ready := false
 	defer func() {
 		if !ready {

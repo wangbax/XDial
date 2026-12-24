@@ -140,6 +140,7 @@ final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        model.usage.finish()
         dock.dismiss()
     }
 }

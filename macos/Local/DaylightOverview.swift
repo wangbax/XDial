@@ -26,6 +26,7 @@ struct DaylightOverview: View {
     let traffic: LocalTraffic
     let now: Date
     let showRules: () -> Void
+    let showUsage: () -> Void
     let showControls: () -> Void
 
     private var region: String { model.selection?.region ?? "" }
@@ -68,7 +69,10 @@ struct DaylightOverview: View {
             HStack {
                 VStack(alignment: .trailing, spacing: 26) {
                     metric("SESSION", "运行时长", clock, left: true)
-                    metric("TRAFFIC", "本次流量", total.value, unit: total.unit, left: true)
+                    Button(action: showUsage) {
+                        metric("TRAFFIC", "本次流量", total.value, unit: total.unit, left: true)
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).help("查看流量统计")
                 }
                 Spacer(minLength: 160)
                 VStack(alignment: .leading, spacing: 26) {

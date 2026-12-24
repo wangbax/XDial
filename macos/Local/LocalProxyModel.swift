@@ -73,6 +73,18 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     }
 
     private(set) var startedAt: Date?
+    let usage = UsageHistory()
+
+    func collectUsage() {
+        if let engine { usage.collect(engine.drainLocalUsage()) }
+    }
+
+    func clearUsage() {
+        // Discard the unflushed interval too. Subsequent bytes from ongoing
+        // connections still belong to the new history.
+        _ = engine?.drainLocalUsage()
+        usage.clear()
+    }
 
     func trafficSnapshot() -> ProviderTrafficSnapshot? {
         guard let engine else { return nil }
@@ -317,9 +329,15 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
             if linked && !useTUN { setProxyLink(true) }
             systemProxyActive = LocalSystemProxy.active(port: port)
             monitor = Task { [weak self] in
+                var ticks = 0
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .seconds(2)) } catch { return }
                     guard let self, let engine = self.engine else { return }
+                    ticks += 1
+                    if ticks == 5 {
+                        self.collectUsage()
+                        ticks = 0
+                    }
                     if !engine.isRunning() || self.tunnel?.healthy() == false {
                         self.stop()
                         self.message = self.useTUN ? "TUN 连接或 DNS 检查失败，已停止接管。可切回系统代理。" : "连接已中断，请重新启动。"
@@ -384,6 +402,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
         } catch {
             message = "停止时遇到错误，请退出并重新打开。"
         }
+        collectUsage()
         self.tunnel = nil
         self.engine = nil
         startedAt = nil

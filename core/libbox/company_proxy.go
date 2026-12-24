@@ -158,7 +158,7 @@ func localCompanyProfile(directory, scenarioID, systemDNSJSON, aiJSON string, po
 }
 
 func startLoopback(raw []byte, vpn *config.Line, username, password string) (*Libbox, error) {
-	engine := New(nil)
+	engine := newLocalEngine()
 	engine.platform.kernelRoutedUnderlay = true
 	if vpn != nil {
 		if strings.TrimSpace(username) == "" || password == "" {

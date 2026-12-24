@@ -92,7 +92,7 @@ func TestLocalAutomaticListener(t *testing.T) {
 		}
 		return raw
 	}
-	l := New(nil)
+	l := newLocalEngine()
 	l.platform.kernelRoutedUnderlay = true
 	if err = l.startLocalAutomatic(policy(nil), nil, "", ""); err != nil {
 		t.Fatal(err)
@@ -136,6 +136,19 @@ func TestLocalAutomaticListener(t *testing.T) {
 	request("generativelanguage.googleapis.com")
 	if resolver.count.Load() != 3 {
 		t.Fatal("failed switch changed overlay")
+	}
+	var rows []usageRow
+	if err = json.Unmarshal([]byte(l.DrainLocalUsage()), &rows); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, r := range rows {
+		if r.UploadBytes > 0 && r.DownloadBytes > 0 {
+			seen[r.Host+"/"+r.Exit] = true
+		}
+	}
+	if !seen["/direct"] || !seen["generativelanguage.googleapis.com/myip"] || !seen["api.anthropic.com/myip"] {
+		t.Fatal("traffic split unavailable across automatic switch")
 	}
 }
 
