@@ -34,6 +34,7 @@ struct LocalProxyLifecycleTests {
     static func main() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
+        try checkConfiguration(root)
         let defaults = UserDefaults.standard
         let saved = ["linkedProxyServices", "lastUsedTUN", "listenPort"].map { ($0, defaults.object(forKey: $0)) }
         defer { for (key, value) in saved { defaults.set(value, forKey: key) } }
@@ -58,7 +59,7 @@ struct LocalProxyLifecycleTests {
         model.portText = String(port)
         let line = Line(id: "fixture", name: "test", type: "socks", socksServer: "127.0.0.1",
                         socksPort: 19888, socksUsername: "", socksPassword: "")
-        precondition(model.install([line], source: "test"))
+        precondition(model.select(line))
         model.start()
         try await waitUntilIdle(model)
         precondition(model.running && loopback(port, Darwin.connect))
@@ -90,4 +91,67 @@ struct LocalProxyLifecycleTests {
         precondition(ready && !model.running && releases.withLock { $0 } == 3)
         print("LocalProxyLifecycleTests passed")
     }
+}
+
+private final class TestSecrets: LocalSecrets, @unchecked Sendable {
+    var items = [String:Data]()
+    var remaining = 50
+    func add(_ data: Data, id: String) throws {
+        guard remaining > 0 else { throw ConfigurationError.keychain }
+        remaining -= 1
+        items[id] = data
+    }
+    func read(_ id: String) throws -> Data {
+        guard let data = items[id] else { throw ConfigurationError.keychain }
+        return data
+    }
+    func remove(_ id: String) { items.removeValue(forKey:id) }
+}
+
+private func checkConfiguration(_ root: URL) throws {
+    let directory = ProcessInfo.processInfo.environment["XDIAL_TEST_PRESET_DIR"] ?? ""
+    let preset = try LocalPlan.template(directory)
+    let secrets = TestSecrets()
+    let store = LocalConfigurationStore(directory:root.appendingPathComponent("config"), secrets:secrets)
+    var doc = try store.load(template:preset)
+    let original = try doc.compile(directory)
+    let choices = try doc.resolveScenes(original)
+    precondition(choices.count == preset.scenarios.count && !choices.isEmpty)
+    let user = UUID().uuidString, password = UUID().uuidString
+    let node = Line(id:"managed-test",name:"line",type:"socks",socksServer:"proxy.example",
+                    socksPort:1080,socksUsername:user,socksPassword:password)
+    doc.lines.append(node)
+    let custom = ManagedRule(name:"test",domains:["example.com"],cidrs:["192.0.2.0/24"])
+    doc.custom = [custom]
+    let scene = Scenario(id:"copy",name:"copy",matchSSIDs:["test-office"],
+                         bindings:[RuleBinding(ruleSetID:custom.id,lineID:node.id)],defaultLineID:doc.directID)
+    doc.scenarios.append(scene)
+    doc.regions["NZ"] = scene.id
+    _ = try doc.compile(directory)
+    try store.save(doc,replacing:preset)
+    let file = store.directory.appendingPathComponent("workspace.json")
+    let raw = try String(contentsOf:file,encoding:.utf8)
+    precondition(!raw.contains(user) && !raw.contains(password) && secrets.items.count == 1)
+    let restored = try store.load(template:preset)
+    precondition(restored.line(node.id)?.socksPassword == password)
+    precondition(restored.scenarios == doc.scenarios && restored.regions == doc.regions)
+    var checked = restored
+    let updated = try checked.resolveScenes(restored.compile(directory))
+    precondition(updated.first(where: { $0.id == scene.id })?.isOffice == false)
+    precondition(updated.filter(\.isOffice).map(\.id) == choices.filter(\.isOffice).map(\.id))
+    var changed = restored
+    changed.lines[changed.lines.count - 1].socksPassword = UUID().uuidString
+    var extra = node
+    extra.id = "managed-second"
+    changed.lines.append(extra)
+    secrets.remaining = 1
+    do {
+        try store.save(changed,replacing:restored)
+        preconditionFailure("must fail before publishing")
+    } catch ConfigurationError.keychain {}
+    let after = try store.load(template:preset)
+    precondition(after.socks == restored.socks && secrets.items.count == 1)
+    try store.save(preset,replacing:after)
+    precondition(secrets.items.isEmpty)
+    print("Configuration round-trip and Keychain rollback passed, scenarios", choices.count)
 }

@@ -14,7 +14,10 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     @Published private(set) var profile = Profile()
     @Published private(set) var nodes: [Line] = []
     @Published private(set) var selectedID = ""
-    @Published private(set) var source = ""
+    @Published private(set) var plan = LocalPlan()
+    @Published private(set) var configurationReady = false
+    private var workspace: LibboxLocalWorkspace?
+    private let configurationStore = LocalConfigurationStore()
     @Published private(set) var diagnosticTransaction: String?
     @Published var message: String?
     @Published var portText = UserDefaults.standard.string(forKey: "listenPort") ?? "5181"
@@ -25,6 +28,8 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
         didSet {
             guard mode != oldValue else { return }
             UserDefaults.standard.set(mode.rawValue, forKey: "accessMode")
+            if mode == .company, let saved = UserDefaults.standard.string(forKey: "manualScenarioID"),
+               scenarios.contains(where: { $0.id == saved }) { scenarioID = saved }
             configureAutomaticSelection()
         }
     }
@@ -32,7 +37,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     @Published private(set) var surveyStatus = ""
     @Published private(set) var wifiAccess: WiFiSSIDAccessState = .checking
     @Published private(set) var pendingLogin: LocalSelection?
-    private var credentials: (user: String, password: String)?
+    private var credentials: (vpnID: String, user: String, password: String)?
     private var survey: Task<Void, Never>?
     private var surveyDue = Date.distantPast
     private var lastNetwork: LocalNetwork?
@@ -55,10 +60,11 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
 
     @Published private(set) var linkedServices = Set(UserDefaults.standard.stringArray(forKey: "linkedProxyServices") ?? [])
     @Published private(set) var systemProxyActive = false
-    private enum Operation { case connecting, linking, stopping }
+    private enum Operation { case connecting, linking, stopping, configuring }
     @Published private var operation: Operation?
     private var operationTask: Task<Void, Never>?
     @Published private var quitting = false
+    var configuring: Bool { operation == .configuring }
     var connecting: Bool { operation == .connecting }
     var applyingProxy: Bool { operation == .linking }
     var stopping: Bool { operation == .stopping }
@@ -136,6 +142,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
             && (mode != .automatic || selection != nil)
     }
     var actionTitle: String {
+        if configuring { return "更新配置…" }
         if stopping { return "正在停止…" }
         if applyingProxy { return "正在更新代理…" }
         if connecting { return "正在连接…" }
@@ -145,6 +152,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
         return requiresVPN ? "连接公司 VPN" : "启动代理"
     }
     var statusTitle: String {
+        if configuring { return "配置中" }
         if stopping { return "停止中" }
         if connecting { return "连接中" }
         guard running else { return "未启动" }
@@ -158,68 +166,112 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     var upstream: Line? { profile.lines.first { $0.type == "socks" } }
     var stateChanged: (() -> Void)?
 
-    func loadCompany() {
-        guard !locked, FileManager.default.fileExists(atPath: companyPath) else { return }
-        var error: NSError?
-        let raw = LibboxCompanyScenarios(companyPath, &error)
-        guard error == nil,
-              let choices = try? JSONDecoder().decode([CompanyScenario].self, from: Data(raw.utf8)),
-              !choices.isEmpty else {
-            message = "公司场景或离线规则不可用，请检查安装包。"
-            return
-        }
-        scenarios = choices
-        scenarioID = (choices.first { $0.preferred && $0.vpn } ?? choices.first { $0.vpn } ?? choices[0]).id
-        includeAI = upstream != nil
-        let saved = UserDefaults.standard.string(forKey: "accessMode").flatMap(AccessMode.init(rawValue:))
-        mode = saved ?? (choices.contains { !($0.regions ?? []).isEmpty } ? .automatic : .ai)
+    func loadConfiguration() {
+        configure(nil)
     }
 
-    func readV2Ray() {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        for root in [".local/share", "Library/Application Support", ".config"] {
-            let url = home.appendingPathComponent(root + "/v2rayN/binConfigs/config.json")
-            if FileManager.default.fileExists(atPath: url.path) {
-                load(url, source: "v2rayN")
-                return
+    func save(_ change: LocalPlan, selected: String? = nil, completion: (() -> Void)? = nil) {
+        guard configurationReady else { return }
+        configure(change, selected: selected, completion: completion)
+    }
+
+    private func configure(_ change: LocalPlan?, selected: String? = nil, completion: (() -> Void)? = nil) {
+        guard !locked else { return }
+        let directory = FileManager.default.fileExists(atPath: companyPath) ? companyPath : ""
+        let previous = plan, store = configurationStore
+        message = nil
+        perform(.configuring) { [self] in
+            do {
+                let (next, runtime, choices) = try await Task.detached(priority: .userInitiated) {
+                    var next: LocalPlan
+                    if let change { next = change }
+                    else { next = try store.load(template: LocalPlan.template(directory)) }
+                    let runtime = try next.compile(directory)
+                    let choices = try next.resolveScenes(runtime)
+                    if change != nil { try store.save(next, replacing: previous) }
+                    return (next, runtime, choices)
+                }.value
+                let defaults = UserDefaults.standard
+                let id = selected ?? defaults.string(forKey: "selectedLocalLine")
+                let oldMode = mode
+                plan = next
+                workspace = runtime
+                configurationReady = true
+                scenarios = choices
+                nodes = next.socks
+                if let line = nodes.first(where: { $0.id == id }) ?? nodes.first {
+                    _ = applyLine(line)
+                } else {
+                    profile = Profile()
+                    selectedID = ""
+                    defaults.removeObject(forKey:"selectedLocalLine")
+                }
+                includeAI = !nodes.isEmpty && (defaults.object(forKey: "companyIncludeAI") as? Bool ?? true)
+                let manual = defaults.string(forKey: "manualScenarioID")
+                scenarioID = choices.first(where: { $0.id == manual })?.id ?? next.preferred
+                if change == nil {
+                    mode = defaults.string(forKey: "accessMode").flatMap(AccessMode.init(rawValue:))
+                        ?? (directory.isEmpty ? .ai : .automatic)
+                }
+                if mode == .automatic && oldMode == .automatic { configureAutomaticSelection() }
+                completion?()
+            } catch {
+                message = (error as? ConfigurationError ?? .invalid).localizedDescription
             }
         }
-        message = "未找到 v2rayN 的运行配置。可导入文件或手动添加 SOCKS5。"
+    }
+
+    func chooseScenario(_ id: String) {
+        guard !locked, scenarios.contains(where: { $0.id == id }) else { return }
+        scenarioID = id
+        UserDefaults.standard.set(id, forKey: "manualScenarioID")
     }
 
     func chooseFile() {
+        guard !locked, configurationReady else { return }
         let panel = NSOpenPanel()
         panel.prompt = "导入"
-        panel.message = "选择 Xray 配置文件或包含 SOCKS5 链接的文本文件。只读取线路，不导入路由。"
-        if panel.runModal() == .OK, let url = panel.url { load(url, source: "本地文件") }
-    }
-
-    private func load(_ url: URL, source: String) {
-        guard !locked else { return }
-        guard let input = try? String(contentsOf: url, encoding: .utf8) else {
-            message = "无法读取配置文件，请检查文件和读取权限。"
+        panel.message = "仅导入 SOCKS5 线路。认证信息存入钥匙串，保留现有线路和场景。"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let data = try? Data(contentsOf: url), data.count <= 8 << 20,
+              let input = String(data: data, encoding: .utf8) else {
+            message = "文件无法读取或超过 8 MB。"
             return
         }
         var error: NSError?
         let raw = LibboxImportProfile(input, "auto", "local", true, &error)
-        guard error == nil, let imported = try? JSONDecoder().decode(Profile.self, from: Data(raw.utf8)),
-              install(imported.lines.filter { $0.type == "socks" && $0.enabled }, source: source) else {
-            message = "没有可用的 SOCKS5 线路，请检查文件或手动添加。"
+        guard error == nil, let imported = try? JSONDecoder().decode(Profile.self, from: Data(raw.utf8)) else {
+            message = "文件中没有可用的 SOCKS5 线路。"
             return
         }
-    }
-
-    @discardableResult
-    func install(_ choices: [Line], source: String) -> Bool {
-        guard !locked, let line = choices.first, select(line) else { return false }
-        nodes = choices
-        self.source = source
-        return true
+        var next = plan
+        let candidates = imported.lines.filter { $0.type == "socks" && $0.enabled }
+        guard !candidates.isEmpty else { message = "文件中没有可用的 SOCKS5 线路。"; return }
+        for line in candidates {
+            if next.socks.contains(where: { $0.socksServer == line.socksServer && $0.socksPort == line.socksPort &&
+                $0.socksUsername == line.socksUsername && $0.socksPassword == line.socksPassword }) { continue }
+            var index = next.socks.count + 1
+            var name = index == 1 ? "MyIP" : "SOCKS5 · \(index)"
+            while next.lines.contains(where: { $0.name == name }) {
+                index += 1
+                name = "SOCKS5 · \(index)"
+            }
+            next.lines.append(Line(id: "managed-" + UUID().uuidString, name: name, type: "socks",
+                                   socksServer: line.socksServer, socksPort: line.socksPort,
+                                   socksUsername: line.socksUsername, socksPassword: line.socksPassword))
+        }
+        guard next.lines.count > plan.lines.count else { message = "这些线路已在 XDial 中。"; return }
+        save(next)
     }
 
     @discardableResult
     func select(_ line: Line) -> Bool {
-        guard !locked, let data = try? JSONEncoder().encode(line) else { return false }
+        guard !locked else { return false }
+        return applyLine(line)
+    }
+
+    private func applyLine(_ line: Line) -> Bool {
+        guard let data = try? JSONEncoder().encode(line) else { return false }
         var error: NSError?
         let raw = LibboxLocalProxyProfile(String(decoding: data, as: UTF8.self), &error)
         guard error == nil, var candidate = try? JSONDecoder().decode(Profile.self, from: Data(raw.utf8)),
@@ -235,9 +287,10 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
             candidate.scenarios[0].defaultLineID = saved
         }
         if let index = candidate.lines.firstIndex(where: { $0.id == "local" }) {
-            candidate.lines[index].name = "MyIP"
+            candidate.lines[index].name = line.name
         }
         selectedID = line.id
+        if configurationReady { defaults.set(line.id, forKey: "selectedLocalLine") }
         profile = candidate
         message = nil
         return true
@@ -272,7 +325,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
         guard !busy else { return }
         if mode == .automatic, running, let pendingLogin {
             guard pendingLogin.network == readNetwork() else { requestSurvey(); return }
-            credentials = (username, password)
+            credentials = (loginScenario?.vpnID ?? "", username, password)
             self.pendingLogin = nil
             surveyStatus = "正在重新确认网络…"
             requestSurvey()
@@ -295,7 +348,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
             message = "上游不能指向本地监听端口。"
             return
         }
-        let mode = mode, path = companyPath, scene = scenarioID, vpn = requiresVPN
+        let mode = mode, runtime = workspace, scene = scenarioID, vpn = requiresVPN
         let useTUN = useTUN
         let dns = automatic?.network.dns ?? (mode == .company || useTUN ? LocalNetwork.systemDNS() : "")
         guard let dns else {
@@ -319,29 +372,27 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
             let (started, session, failure) = await Task.detached(priority: .userInitiated) {
                 () -> (LibboxLibbox?, LibboxLocalTunnel?, String?) in
                 var error: NSError?
-                if let automatic {
-                    if useTUN {
-                        let session = LibboxStartAutomaticTUN(path, scene, dns, automatic.region, profileJSON,
-                                                             username, password, automatic.network.interface, port, automatic.office, &error)
-                        return (session?.engine(), session, error?.localizedDescription)
-                    }
-                    let box = LibboxStartAutomaticProxy(path, scene, dns, automatic.region, profileJSON,
-                                                        username, password, port, automatic.office, &error)
-                    return (box, nil, nil)
+                if mode == .automatic || mode == .company {
+                    guard let runtime else { return (nil, nil, "请先载入场景配置。") }
+                    do {
+                        if useTUN {
+                            let session = try runtime.startTunnel(scene, dns: dns, region: automatic?.region ?? "",
+                                overlay: profileJSON, username: username, password: password,
+                                expected: automatic?.network.interface ?? "", port: port, office: automatic?.office ?? false)
+                            return (session.engine(), session, nil)
+                        }
+                        let box = try runtime.startProxy(scene, dns: dns, region: automatic?.region ?? "",
+                            overlay: profileJSON, username: username, password: password, port: port,
+                            automatic: automatic != nil, office: automatic?.office ?? false)
+                        return (box, nil, nil)
+                    } catch { return (nil, nil, error.localizedDescription) }
                 }
                 if useTUN {
-                    let session = LibboxStartLocalTUN(mode == .company ? path : "", scene, dns,
-                                                       profileJSON, username, password, port, mode == .myIP, &error)
+                    let session = LibboxStartLocalTUN("", scene, dns, profileJSON, username, password, port, mode == .myIP, &error)
                     return (session?.engine(), session, error?.localizedDescription)
                 }
-                let box: LibboxLibbox?
-                switch mode {
-                case .automatic: return (nil, nil, "网络尚未识别。")
-                case .ai: box = LibboxStartLocalProxy(profileJSON, port, &error)
-                case .myIP: box = LibboxStartMyIPProxy(profileJSON, port, &error)
-                case .company:
-                    box = LibboxStartCompanyProxy(path, scene, dns, profileJSON, username, password, port, &error)
-                }
+                let box = mode == .ai ? LibboxStartLocalProxy(profileJSON, port, &error)
+                                      : LibboxStartMyIPProxy(profileJSON, port, &error)
                 return (box, nil, nil)
             }.value
             guard let started else {
@@ -349,7 +400,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
                 message = vpn ? "公司 VPN 连接失败，请检查账号、网络和本机端口。" : "启动失败，请检查端口、线路和场景设置。"
                 return
             }
-            if automatic != nil, vpn { credentials = (username, password) }
+            if automatic != nil, vpn { credentials = (loginScenario?.vpnID ?? "", username, password) }
             UserDefaults.standard.set(useTUN, forKey: "lastUsedTUN")
             tunnel = session
             engine = started
@@ -482,7 +533,9 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
 
     func tr(_ zh: String, _ en: String) -> String { zh }
     func allowDiagnosticsProbe() -> Bool { true }
-    func diagnosticLineName(_ id: String) -> String? { profile.lines.first { $0.id == id }?.name }
+    func diagnosticLineName(_ id: String) -> String? {
+        plan.line(id)?.name ?? profile.lines.first { $0.id == id }?.name
+    }
     func diagnosticRuleName(_ entry: ProviderConnectionEntry) -> String? {
         guard mode != .automatic, !useTUN, usesAI, let bindings = scene?.bindings, bindings.indices.contains(entry.rule - 1) else { return nil }
         return profile.ruleSets.first { $0.id == bindings[entry.rule - 1].ruleSetID }?.name
@@ -503,6 +556,12 @@ extension LocalProxyModel {
 
     private func readNetwork() -> LocalNetwork? {
         LocalNetwork.current(ssid: ssid, scenarios: scenarios, officeKeys: officeKeys)
+    }
+
+    var loginDestination: String {
+        guard let scene = loginScenario else { return "公司网络" }
+        if let id = scene.vpnID, let line = plan.line(id) { return scene.name + " · " + line.vpnServer }
+        return scene.name
     }
 
     var loginScenario: CompanyScenario? {
@@ -549,7 +608,7 @@ extension LocalProxyModel {
         pendingLogin = nil
         lastNetwork = nil
         switchGuard = ScenarioAutoSwitchGuard()
-        if hasWiFiRules { wifi.stop() }
+        wifi.stop()
         ssid = nil
         surveyStatus = ""
         guard mode == .automatic else {
@@ -615,8 +674,9 @@ extension LocalProxyModel {
             surveyDue = Date().addingTimeInterval(60)
             return
         }
-        let vpn = scenarios.first { $0.id == target.scenarioID }?.vpn == true
-        if vpn && credentials == nil {
+        guard let runtime = workspace, let destination = scenarios.first(where: { $0.id == target.scenarioID }) else { return }
+        let vpn = destination.vpn
+        if vpn && (credentials == nil || destination.vpnID != credentials?.vpnID) {
             let prompt = pendingLogin != target
             pendingLogin = target
             surveyStatus = "等待公司 VPN 登录，保留当前场景"
@@ -624,13 +684,13 @@ extension LocalProxyModel {
             return
         }
         guard let port = Int(portText) else { return }
-        let path = companyPath, node = target.usesMyIP ? automaticNode : "", tunnelMode = useTUN
+        let node = target.usesMyIP ? automaticNode : "", tunnelMode = useTUN
         let login = vpn ? credentials : nil
         surveyStatus = "正在准备新场景…"
         let prepared = await Task.detached(priority: .userInitiated) { () -> Bool in
             do {
-                try engine.prepareLocalScenario(path, scene: target.scenarioID, dnsJSON: network.dns,
-                    country: target.region, nodeJSON: node, username: login?.user ?? "",
+                try runtime.prepare(engine, scene: target.scenarioID, dns: network.dns,
+                    region: target.region, node: node, username: login?.user ?? "",
                     password: login?.password ?? "", underlay: network.interface, port: port, tunnel: tunnelMode, office: target.office)
                 return true
             } catch { return false }

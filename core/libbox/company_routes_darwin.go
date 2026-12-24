@@ -70,6 +70,9 @@ func previewMatcher(r *config.RuleSet, content []byte) companyMatcher {
 
 func companyExit(p *config.Profile, id string) config.LineType {
 	if line := p.FindLine(id); line != nil && line.Enabled {
+		if line.Type == config.LineTypeSOCKS {
+			return config.LineType("socks:" + line.Name)
+		}
 		return line.Type
 	}
 	return ""
@@ -77,9 +80,8 @@ func companyExit(p *config.Profile, id string) config.LineType {
 
 func previewDomain(p *config.Profile, s config.Scenario, rules map[string]companyMatcher, domain string) companyDomainRoute {
 	exit := companyExit(p, s.DefaultLineID)
-	// Standalone company profiles allow only direct and VPN. An earlier
-	// IP-dependent match can override even a later definite domain match.
-	var possibleDirect, possibleVPN bool
+	// An earlier IP-dependent match can override a later domain match.
+	var possible []config.LineType
 	for _, b := range s.Bindings {
 		r := p.FindRuleSet(b.RuleSetID)
 		if r == nil || !r.Enabled {
@@ -98,18 +100,18 @@ func previewDomain(p *config.Profile, s config.Scenario, rules map[string]compan
 		}
 		line := companyExit(p, b.LineID)
 		if !matched && m.conditional {
-			possibleDirect = possibleDirect || line == config.LineTypeDirect
-			possibleVPN = possibleVPN || line == config.LineTypeVPN
+			possible = append(possible, line)
 		} else if matched != r.Invert {
 			exit = line
 			break
 		}
 	}
 	row := companyDomainRoute{Domain: domain, Outbound: exit}
-	if possibleVPN && exit == config.LineTypeDirect {
-		row.Alternative = config.LineTypeVPN
-	} else if possibleDirect && exit == config.LineTypeVPN {
-		row.Alternative = config.LineTypeDirect
+	for _, alternate := range possible {
+		if alternate != exit {
+			row.Alternative = alternate
+			break
+		}
 	}
 	return row
 }

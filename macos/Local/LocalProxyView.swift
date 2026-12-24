@@ -1,7 +1,7 @@
 import SwiftUI
 
 private enum DashboardTab: String, CaseIterable {
-    case home = "网络概览", routes = "分流规则", usage = "流量统计", latency = "AI 测速", log = "连接日志"
+    case home = "网络概览", routes = "分流规则", usage = "流量统计", latency = "AI 测速", log = "连接日志", configuration = "配置管理"
 
     var item: (symbol: String, title: String) {
         switch self {
@@ -10,6 +10,7 @@ private enum DashboardTab: String, CaseIterable {
         case .usage: ("chart.bar.fill", "统计")
         case .latency: ("gauge.with.dots.needle.50percent", "测速")
         case .log: ("list.bullet.rectangle", "日志")
+        case .configuration: ("slider.horizontal.2.square", "配置")
         }
     }
 
@@ -21,6 +22,7 @@ private enum DashboardTab: String, CaseIterable {
         case .usage: "搜索统计中的域名"
         case .latency: "搜索服务或测速目标"
         case .log: "搜索连接域名或 IP"
+        case .configuration: "搜索名称、服务器或匹配条件"
         }
     }
 }
@@ -34,7 +36,7 @@ struct LocalProxyView: View {
     @Namespace private var tabIndicator
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var section = DashboardTab.home
-    @State private var adding = false
+    @State private var settingsTab = ConfigurationTab.lines
     @State private var pinned = false
     @State private var query = ""
     @State private var showingPanel = false
@@ -53,7 +55,7 @@ struct LocalProxyView: View {
         }
     }
 
-    private var sampling: Bool { section == .home || stats }
+    private var sampling: Bool { section == .home || (stats && section != .configuration) }
 
     private func toggleInspector() {
         showingPanel.toggle()
@@ -79,7 +81,7 @@ struct LocalProxyView: View {
                                      showControls: { showingPanel = true })
                         .dashboardEntrance()
                 } else {
-                    if stats {
+                    if stats && section != .configuration {
                         TrafficStrip(traffic: traffic).frame(height: 66).dashboardCard().padding(.bottom, 14)
                             .transition(.opacity.combined(with: .offset(y: -6)))
                     }
@@ -118,7 +120,6 @@ struct LocalProxyView: View {
         .ignoresSafeArea(.container, edges: .top)
         .environment(\.colorScheme, scheme ?? systemScheme)
         .preferredColorScheme(scheme)
-        .sheet(isPresented: $adding) { ManualNode(model: model).dashboardEntrance() }
         .sheet(isPresented: $model.showVPNLogin) { VPNLogin(model: model).dashboardEntrance() }
         .onChange(of: model.useTUN) { _, _ in model.message = nil }
         .onChange(of: model.includeAI) { _, _ in if section == .routes { query = "" } }
@@ -145,7 +146,12 @@ struct LocalProxyView: View {
     }
 
     private var inspector: some View {
-        LocalInspector(model: model, adding: $adding, dismiss: { showingPanel = false })
+        LocalInspector(model: model, configure: { tab in
+            settingsTab = tab
+            query = ""
+            section = .configuration
+            showingPanel = false
+        }, dismiss: { showingPanel = false })
             .frame(width: 376)
             .background {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -159,9 +165,9 @@ struct LocalProxyView: View {
     }
 
     private var navigation: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 5) {
             Image(nsImage: Self.dial).resizable().frame(width: 43, height: 43)
-                .padding(.top, 40).padding(.bottom, 16).accessibilityHidden(true)
+                .padding(.top, 36).padding(.bottom, 8).accessibilityHidden(true)
             ForEach(DashboardTab.allCases, id: \.self) { tab in
                 RailButton(symbol: tab.item.symbol, title: tab.item.title, label: tab.rawValue,
                            active: section == tab, indicator: tabIndicator) { section = tab }
@@ -169,7 +175,7 @@ struct LocalProxyView: View {
             Spacer()
             RailButton(symbol: "slider.horizontal.3", title: "控制", label: "网络控制",
                        active: showingPanel, action: toggleInspector)
-                .padding(.bottom, 22)
+                .padding(.bottom, 14)
         }
         .interactionMotion(LocalMotion.selection, value: section)
         .frame(width: 80)
@@ -209,8 +215,10 @@ struct LocalProxyView: View {
                 search
                 Spacer(minLength: 0)
                 LocalPowerButton(model: model, compact: true)
-                LocalIconButton(symbol: "chart.xyaxis.line", label: stats ? "隐藏流量概览" : "显示流量概览",
-                                active: stats) { stats.toggle() }
+                if section != .configuration {
+                    LocalIconButton(symbol: "chart.xyaxis.line", label: stats ? "隐藏流量概览" : "显示流量概览",
+                                    active: stats) { stats.toggle() }
+                }
             }
             LocalIconButton(symbol: (scheme ?? systemScheme) == .dark ? "sun.max" : "moon",
                             label: "切换外观") {
@@ -261,6 +269,8 @@ struct LocalProxyView: View {
     @ViewBuilder private var content: some View {
         switch section {
         case .home: EmptyView()
+        case .configuration:
+            LocalConfigurationView(model: model, tab: $settingsTab, query: query).dashboardEntrance()
         case .routes:
             LocalRoutes(model: model, query: query, showControls: { showingPanel = true }).dashboardEntrance()
         case .usage:
@@ -328,7 +338,7 @@ private struct RailButton: View {
     }
 }
 
-private struct FormHeader: View {
+struct FormHeader: View {
     let symbol: String
     let title: String
     let subtitle: String
@@ -344,7 +354,7 @@ private struct FormHeader: View {
     }
 }
 
-private struct FormRow<Field: View>: View {
+struct FormRow<Field: View>: View {
     let name: String
     @ViewBuilder let field: () -> Field
 
@@ -363,7 +373,7 @@ private struct VPNLogin: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            FormHeader(symbol: "lock.shield", title: "连接公司 VPN", subtitle: model.loginScenario?.name ?? "公司网络")
+            FormHeader(symbol: "lock.shield", title: "连接公司 VPN", subtitle: model.loginDestination)
             VStack(spacing: 0) {
                 FormRow(name: "公司账号") { TextField("公司账号", text: $username, prompt: Text("输入公司账号")) }
                 LocalDivider()
@@ -381,47 +391,6 @@ private struct VPNLogin: View {
                 }
                 .buttonStyle(LocalActionStyle(prominent: true)).keyboardShortcut(.defaultAction)
                 .disabled(username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
-            }
-        }
-        .padding(24).frame(width: 460)
-        .background(XDialPalette.canvas)
-        .tint(XDialPalette.accent)
-    }
-}
-
-private struct ManualNode: View {
-    @ObservedObject var model: LocalProxyModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var server = ""
-    @State private var port = "1080"
-    @State private var username = ""
-    @State private var password = ""
-    @State private var invalid = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            FormHeader(symbol: "network", title: "添加 SOCKS5 上游", subtitle: "MyIP 代理线路")
-            VStack(spacing: 0) {
-                FormRow(name: "服务器") { TextField("服务器", text: $server, prompt: Text("域名或 IP 地址")) }
-                LocalDivider()
-                FormRow(name: "端口") { TextField("端口", text: $port) }
-                LocalDivider()
-                FormRow(name: "用户名") { TextField("用户名", text: $username, prompt: Text("可选")) }
-                LocalDivider()
-                FormRow(name: "密码") { SecureField("密码", text: $password, prompt: Text("可选")) }
-            }.padding(.horizontal, 18).padding(.vertical, 4).dashboardCard()
-            Text(invalid ? "请检查地址和端口。用户名和密码需同时填写或同时留空。" : "仅本次运行有效，退出后需重新添加。")
-                .foregroundStyle(invalid ? XDialPalette.danger : XDialPalette.textSecondary).font(.caption)
-                .contentTransition(.opacity).interactionMotion(LocalMotion.release, value: invalid)
-            HStack {
-                Spacer()
-                Button("取消") { dismiss() }.buttonStyle(LocalActionStyle()).keyboardShortcut(.cancelAction)
-                Button("使用线路") {
-                    let node = Line(id: "manual", name: "SOCKS5", type: "socks",
-                                    socksServer: server.trimmingCharacters(in: .whitespacesAndNewlines),
-                                    socksPort: Int(port) ?? 0, socksUsername: username, socksPassword: password)
-                    if model.install([node], source: "手动添加") { dismiss() } else { invalid = true }
-                }.buttonStyle(LocalActionStyle(prominent: true)).keyboardShortcut(.defaultAction)
             }
         }
         .padding(24).frame(width: 460)

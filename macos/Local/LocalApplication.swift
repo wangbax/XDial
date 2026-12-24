@@ -30,8 +30,7 @@ final class LocalApplication: NSObject, NSApplicationDelegate, NSWindowDelegate 
         model.stateChanged = { [weak self] in self?.updateMenu() }
         model.loginRequested = { [weak self] in self?.showWindow() }
         VPNClientIdentity.configure()
-        model.readV2Ray()
-        model.loadCompany()
+        model.loadConfiguration()
         updateMenu()
         showWindow()
     }

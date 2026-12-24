@@ -85,8 +85,13 @@ func CompanyScenarios(directory string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return companyChoices(seed, previews)
+}
+
+func companyChoices(seed *seedcheck.Seed, previews map[string]companyMatcher) (string, error) {
 	p := seed.Profile
 	selected := p.ActiveScenarioID
+	defer func() { p.ActiveScenarioID = selected }()
 	var choices []map[string]any
 	for _, s := range p.Scenarios {
 		p.ActiveScenarioID = s.ID
@@ -97,8 +102,13 @@ func CompanyScenarios(directory string) (string, error) {
 			}
 		}
 		slices.Sort(regions)
+		var vpnID string
+		if vpn := p.ActiveVPNLine(); vpn != nil {
+			vpnID = vpn.ID
+		}
 		choices = append(choices, map[string]any{
-			"id": s.ID, "name": s.Name, "vpn": p.ActiveVPNLine() != nil,
+			"vpnID": vpnID,
+			"id":    s.ID, "name": s.Name, "vpn": p.ActiveVPNLine() != nil,
 			"preferred": selected == s.ID, "rules": len(s.Bindings),
 			"ssids": s.MatchSSIDs, "regions": regions,
 			"defaultOutbound": companyExit(p, s.DefaultLineID),

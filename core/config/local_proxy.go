@@ -55,12 +55,8 @@ func localProxyConfig(p *Profile, port int) (*SingBoxConfig, error) {
 	if direct == nil || direct.Type != LineTypeDirect || !direct.Enabled || upstream == nil || upstream.Type != LineTypeSOCKS || !upstream.Enabled || !validSOCKS5(upstream) {
 		return nil, errors.New("invalid local proxy lines")
 	}
-	if upstream.SOCKSPort == port {
-		host := strings.TrimSuffix(upstream.SOCKSServer, ".")
-		ip, _ := netip.ParseAddr(host)
-		if strings.EqualFold(host, "localhost") || ip.IsLoopback() || ip.IsUnspecified() {
-			return nil, errors.New("local proxy would forward to itself")
-		}
+	if loopsToListener(upstream, port) {
+		return nil, errors.New("local proxy would forward to itself")
 	}
 	scene := p.ActiveScenario()
 	destination := p.FindLine(scene.DefaultLineID)
@@ -102,6 +98,21 @@ func GenerateLocalCompany(company, ai *Profile, port int, systemDNS []string) ([
 	cfg.Log = map[string]any{"disabled": true}
 	cfg.Inbounds = localInbound(port)
 	cfg.Experimental = nil
+	// A mixed listener already has the client's hostname. Let the selected
+	// SOCKS5 server resolve it, just like the standalone AI overlay. Keep
+	// the system DNS steps that precede IP-based rules in their original order.
+	if rules, ok := cfg.Route["rules"].([]any); ok {
+		kept := rules[:0]
+		for _, item := range rules {
+			step, _ := item.(map[string]any)
+			server, _ := step["server"].(string)
+			if step["action"] == "resolve" && strings.HasPrefix(server, desktopProxyDNSTag("proxy-managed-")) {
+				continue
+			}
+			kept = append(kept, item)
+		}
+		cfg.Route["rules"] = kept
+	}
 	if ai != nil {
 		// Keep the company fallback. Only the selected AI domain bindings
 		// precede its broad IP rules. Do not resolve SOCKS domains on the Mac.
@@ -123,6 +134,12 @@ func GenerateLocalCompany(company, ai *Profile, port int, systemDNS []string) ([
 	return json.Marshal(cfg)
 }
 
+func loopsToListener(l *Line, port int) bool {
+	host := strings.TrimSuffix(l.SOCKSServer, ".")
+	ip, _ := netip.ParseAddr(host)
+	return l.SOCKSPort == port && (strings.EqualFold(host, "localhost") || ip.IsLoopback() || ip.IsUnspecified())
+}
+
 func validateLocalCompany(company *Profile, port int, systemDNS []string) error {
 	if port < 1024 || port > 65535 || company == nil || company.ActiveScenario() == nil || len(systemDNS) == 0 {
 		return errors.New("invalid company scenario or system DNS")
@@ -132,7 +149,8 @@ func validateLocalCompany(company *Profile, port int, systemDNS []string) error 
 		return errors.New("unsupported company routing")
 	}
 	for _, l := range company.Lines {
-		if !l.Enabled || (l.Type != LineTypeVPN && l.Type != LineTypeDirect) || len(l.NativeOptions) > 0 {
+		managed := l.Type == LineTypeSOCKS && strings.HasPrefix(l.ID, "managed-") && validSOCKS5(&l) && !loopsToListener(&l, port)
+		if !l.Enabled || (l.Type != LineTypeVPN && l.Type != LineTypeDirect && !managed) || len(l.NativeOptions) > 0 {
 			return errors.New("unsupported company line")
 		}
 	}

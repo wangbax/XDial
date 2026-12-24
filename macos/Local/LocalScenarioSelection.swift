@@ -12,7 +12,7 @@ struct DomainRoute: Decodable, Identifiable, Equatable {
         case "direct": "直连"
         case "vpn": "公司 VPN"
         case "local": "MyIP"
-        default: "待确认"
+        default: exit.hasPrefix("socks:") ? String(exit.dropFirst(6)) : "待确认"
         }
     }
 
@@ -37,13 +37,15 @@ struct ServiceRoutes: Decodable {
 struct CompanyScenario: Decodable, Identifiable {
     let id, name: String
     let vpn, preferred: Bool
+    var vpnID: String?
     let rules: Int
     var ssids: [String]?
     var regions: [String]?
     var defaultOutbound: String?
     var services: [ServiceRoutes]?
 
-    var isOffice: Bool { !vpn && !(ssids ?? []).isEmpty && (regions ?? []).isEmpty }
+    var office: Bool?
+    var isOffice: Bool { office ?? (!vpn && !(ssids ?? []).isEmpty && (regions ?? []).isEmpty) }
 }
 
 struct LocalNetwork: Equatable, Sendable {

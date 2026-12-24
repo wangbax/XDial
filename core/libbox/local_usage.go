@@ -36,6 +36,10 @@ func usageDestination(m adapter.InboundContext, out adapter.Outbound) usageKey {
 			exit = out.Tag()
 		case "proxy-local":
 			exit = "myip"
+		default:
+			if strings.HasPrefix(out.Tag(), "proxy-managed-") {
+				exit = "socks"
+			}
 		}
 	}
 	// Never persist raw addresses, ports, usernames, paths or outbound tags.

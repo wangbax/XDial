@@ -28,11 +28,12 @@ enum UsagePeriod: String, CaseIterable {
 }
 
 enum UsageExit: String, CaseIterable {
-    case direct, myip, vpn, other
+    case direct, myip, socks, vpn, other
     var label: String {
         switch self {
         case .direct: "直连"
         case .myip: "MyIP"
+        case .socks: "SOCKS5"
         case .vpn: "公司 VPN"
         case .other: "其他"
         }

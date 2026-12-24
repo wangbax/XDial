@@ -25,7 +25,7 @@ struct RouteGroup: Identifiable {
         switch exits.first {
         case "local": return "network"
         case "vpn": return "lock.shield"
-        default: return "arrow.up.right"
+        default: return exits.first?.hasPrefix("socks:") == true ? "network" : "arrow.up.right"
         }
     }
 
@@ -34,7 +34,7 @@ struct RouteGroup: Identifiable {
         case "local": XDialPalette.accent
         case "vpn": XDialPalette.duration
         case "direct": XDialPalette.download
-        default: XDialPalette.textSecondary
+        default: exit?.hasPrefix("socks:") == true ? XDialPalette.accent : XDialPalette.textSecondary
         }
     }
 
@@ -122,11 +122,11 @@ struct LocalRoutes: View {
                     choiceRow(icon: scene.vpn ? "lock.shield" : "building.2", name: scene.name,
                               detail: "\(scene.rules) 组规则  ·  默认\(DomainRoute.label(scene.defaultOutbound ?? ""))  ·  \(scene.vpn ? "需要 VPN" : "无需 VPN")",
                               selected: model.scenarioID == scene.id) {
-                        model.scenarioID = scene.id
+                        model.chooseScenario(scene.id)
                     }
                 }
             } else if model.mode != .automatic && model.scene == nil {
-                DashboardEmpty(symbol: "network", title: "请选择 MyIP 线路", detail: "从网络控制中导入线路，或手动添加 SOCKS5。")
+                DashboardEmpty(symbol: "network", title: "请选择 MyIP 线路", detail: "在「配置 → 代理线路」中添加或导入 SOCKS5 线路。")
                     .dashboardCard()
             } else {
                 let rows = Self.groups(for: model).compactMap(matching)

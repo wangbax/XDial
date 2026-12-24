@@ -29,7 +29,7 @@ struct LocalPowerButton: View {
 
 struct LocalInspector: View {
     @ObservedObject var model: LocalProxyModel
-    @Binding var adding: Bool
+    let configure: (ConfigurationTab) -> Void
     let dismiss: () -> Void
     @State private var copied: String?
     @State private var reset: Task<Void, Never>?
@@ -82,16 +82,23 @@ struct LocalInspector: View {
                                       prominent: true).disabled(model.locked)
                         if model.mode == .automatic { automaticStatus }
                         if model.mode == .company {
-                            Picker("公司场景", selection: $model.scenarioID) {
+                            Picker("公司场景", selection: Binding(get: { model.scenarioID }, set: model.chooseScenario)) {
                                 ForEach(model.scenarios) { choice in
                                     Text(choice.name + (choice.vpn ? " · VPN" : " · 无需 VPN")).tag(choice.id)
                                 }
                             }.disabled(model.locked)
-                            Toggle("同时启用 AI 分流", isOn: $model.includeAI)
-                                .toggleStyle(.switch).controlSize(.small).disabled(model.locked)
+                            Toggle("同时启用 AI 分流", isOn: Binding(get: { model.includeAI }, set: { enabled in
+                                model.includeAI = enabled
+                                UserDefaults.standard.set(enabled, forKey: "companyIncludeAI")
+                            })).toggleStyle(.switch).controlSize(.small).disabled(model.locked || model.nodes.isEmpty)
                         }
                     }
                     if model.needsUpstream { upstream.transition(.opacity.combined(with: .offset(y: -6))) }
+                    HStack {
+                        Button("管理线路") { configure(.lines) }.buttonStyle(LocalActionStyle())
+                        Button("配置场景") { configure(.scenes) }.buttonStyle(LocalActionStyle())
+                        Spacer()
+                    }.padding(.horizontal, 4)
                     localAddress
                 }
                 .font(.system(size: 12)).padding(.horizontal, 13).padding(.bottom, 12)
@@ -182,7 +189,7 @@ struct LocalInspector: View {
                 panelTitle("MyIP 线路", symbol: "network")
                 Spacer()
                 Menu("选择线路") {
-                    if model.nodes.count > 1 {
+                    if !model.nodes.isEmpty {
                         ForEach(model.nodes) { node in
                             Button {
                                 if !model.select(node) { model.message = "线路不可用。" }
@@ -193,9 +200,8 @@ struct LocalInspector: View {
                         }
                         Divider()
                     }
-                    Button("重新读取 v2rayN") { model.readV2Ray() }
+                    Button("管理代理线路…") { configure(.lines) }
                     Button("从文件导入…") { model.chooseFile() }
-                    Button("手动添加 SOCKS5…") { adding = true }
                 }.menuStyle(.borderlessButton).fixedSize().disabled(model.locked)
             }
             HStack(spacing: 9) {
@@ -205,7 +211,7 @@ struct LocalInspector: View {
                         let host = "\(line.socksServer):\(String(line.socksPort))"
                         Text(host).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                             .textSelection(.enabled).help(host)
-                        Text("SOCKS5  ·  \(model.source)").font(.caption).foregroundStyle(XDialPalette.textSecondary)
+                        Text("SOCKS5  ·  \(line.name)").font(.caption).foregroundStyle(XDialPalette.textSecondary)
                     } else {
                         Text("未选择上游线路")
                     }
