@@ -22,6 +22,23 @@ struct LocalPlan: Codable, Sendable {
     var availableRules: [ManagedRule] { (rules ?? []) + (custom ?? []) }
     var directID: String { lines.first { $0.type == "direct" }?.id ?? "" }
 
+    func importedName(for line: Line) -> String {
+        // Imported tags are untrusted. Keep credentials and bare endpoints
+        // out of the labels shown in the menu bar and saved in the plan.
+        let tag = line.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sensitive = [line.socksUsername, line.socksPassword, line.socksServer]
+            .contains { !$0.isEmpty && tag.contains($0) }
+        let base = tag.isEmpty || sensitive || tag.contains("://") || tag.contains("@")
+            || tag.rangeOfCharacter(from: .controlCharacters) != nil ? "SOCKS5" : tag
+        var name = base
+        var suffix = 1
+        while lines.contains(where: { $0.name == name }) {
+            suffix += 1
+            name = "\(base) · \(suffix)"
+        }
+        return name
+    }
+
     // Infer the office only from the original preset. Personal Wi-Fi scenes
     // added later must opt into the office-specific Gemini and Claude policy.
     mutating func resolveScenes(_ runtime: LibboxLocalWorkspace) throws -> [CompanyScenario] {

@@ -16,7 +16,7 @@ private enum DashboardTab: String, CaseIterable {
 
     func prompt(for model: AccessMode, includeAI: Bool) -> String {
         switch self {
-        case .routes where model == .myIP: "搜索线路、服务器或端口"
+        case .routes where model == .globalProxy: "搜索线路、服务器或端口"
         case .routes where model == .company && !includeAI: "搜索公司场景"
         case .home, .routes: "搜索服务、域名或出口"
         case .usage: "搜索统计中的域名"

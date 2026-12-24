@@ -148,10 +148,10 @@ struct DaylightOverview: View {
 
     private var accessDetail: String {
         if model.mode == .automatic && !model.surveyStatus.isEmpty { return model.surveyStatus }
-        if model.needsUpstream && model.upstream == nil { return "请选择 MyIP 线路" }
+        if model.needsUpstream && model.upstream == nil { return "请选择代理线路" }
         if model.mode == .automatic { return model.selection?.reason ?? "等待场景识别" }
         if model.mode == .company { return model.requiresVPN ? "需要公司 VPN" : "无需 VPN" }
-        return model.mode == .myIP ? "所有请求使用 MyIP" : "按服务选择出口"
+        return model.mode == .globalProxy ? "使用「\(model.upstream?.name ?? "未选择")」" : "按服务选择出口"
     }
 
     private func control(symbol: String, title: String, detail: String, color: Color) -> some View {
@@ -190,11 +190,11 @@ struct DaylightOverview: View {
                     ForEach(groups.prefix(3)) { group in
                         HStack(spacing: 9) {
                             Image(systemName: group.icon.0).foregroundStyle(group.icon.1).frame(width: 19)
-                            Text(group.name).font(.system(size: 13, weight: .medium))
+                            Text(group.name).font(.system(size: 13, weight: .medium)).fixedSize()
                             Spacer()
                             let color = group.badgeColor
                             Text(group.label).font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(color).lineLimit(1).padding(.horizontal, 10)
+                                .foregroundStyle(color).lineLimit(1).truncationMode(.middle).help(group.label).padding(.horizontal, 10)
                                 .frame(minWidth: 56).frame(height: 22)
                                 .background(color.opacity(0.08), in: Capsule())
                         }.frame(maxHeight: .infinity)
@@ -210,8 +210,8 @@ struct DaylightOverview: View {
 
     private var rulesDescription: String {
         if model.mode == .automatic && model.selection == nil { return model.surveyStatus }
-        if model.needsUpstream && model.upstream == nil { return "在网络控制中添加 MyIP 线路后即可启动。" }
-        if model.mode == .myIP { return "所有请求都经所选的 MyIP 线路转发。" }
+        if model.needsUpstream && model.upstream == nil { return "请先在「配置 → 代理线路」中添加 SOCKS5 线路。" }
+        if model.mode == .globalProxy { return "进入 XDial 的请求都经「\(model.upstream?.name ?? "未选择")」转发。" }
         guard let exit = model.currentScenario?.defaultOutbound else { return "等待识别网络" }
         return "\(scenario) · 未命中规则时走\(DomainRoute.label(exit))"
     }

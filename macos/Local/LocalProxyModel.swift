@@ -6,8 +6,13 @@ import SwiftUI
 enum AccessMode: String {
     case automatic = "自动场景"
     case ai = "AI 分流"
-    case myIP = "MyIP 代理"
+    case globalProxy = "全局代理"
     case company = "公司网络"
+
+    init?(savedValue: String) {
+        // Existing installations persisted the old mode title, not a line name.
+        self.init(rawValue: savedValue == "MyIP 代理" ? Self.globalProxy.rawValue : savedValue)
+    }
 }
 
 @MainActor
@@ -145,7 +150,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
     private var companyPath: String { Bundle.main.resourceURL?.appendingPathComponent("Company").path ?? "" }
     var currentScenario: CompanyScenario? { scenarios.first { $0.id == scenarioID } }
     var usesAI: Bool { mode == .ai || (mode == .company && includeAI) }
-    var needsUpstream: Bool { mode == .myIP || usesAI || (mode == .automatic && selection?.usesMyIP == true) }
+    var needsUpstream: Bool { mode == .globalProxy || usesAI || (mode == .automatic && selection?.usesProxyOverride == true) }
     var requiresVPN: Bool { (mode == .company || mode == .automatic) && currentScenario?.vpn == true }
     var locked: Bool { running || busy }
     var canStart: Bool {
@@ -221,7 +226,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
                 let manual = defaults.string(forKey: "manualScenarioID")
                 scenarioID = choices.first(where: { $0.id == manual })?.id ?? next.preferred
                 if change == nil {
-                    mode = defaults.string(forKey: "accessMode").flatMap(AccessMode.init(rawValue:))
+                    mode = defaults.string(forKey: "accessMode").flatMap(AccessMode.init(savedValue:))
                         ?? (directory.isEmpty ? .ai : .automatic)
                 }
                 if mode == .automatic && oldMode == .automatic { configureAutomaticSelection() }
@@ -261,12 +266,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
         for line in candidates {
             if next.socks.contains(where: { $0.socksServer == line.socksServer && $0.socksPort == line.socksPort &&
                 $0.socksUsername == line.socksUsername && $0.socksPassword == line.socksPassword }) { continue }
-            var index = next.socks.count + 1
-            var name = index == 1 ? "MyIP" : "SOCKS5 · \(index)"
-            while next.lines.contains(where: { $0.name == name }) {
-                index += 1
-                name = "SOCKS5 · \(index)"
-            }
+            let name = next.importedName(for: line)
             next.lines.append(Line(id: "managed-" + UUID().uuidString, name: name, type: "socks",
                                    socksServer: line.socksServer, socksPort: line.socksPort,
                                    socksUsername: line.socksUsername, socksPassword: line.socksPassword))
@@ -399,7 +399,7 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
                     } catch { return (nil, nil, error.localizedDescription) }
                 }
                 if useTUN {
-                    let session = LibboxStartLocalTUN("", scene, dns, profileJSON, username, password, port, mode == .myIP, &error)
+                    let session = LibboxStartLocalTUN("", scene, dns, profileJSON, username, password, port, mode == .globalProxy, &error)
                     return (session?.engine(), session, error?.localizedDescription)
                 }
                 let box = mode == .ai ? LibboxStartLocalProxy(profileJSON, port, &error)
@@ -679,8 +679,8 @@ extension LocalProxyModel {
             applySelection(target)
             return
         }
-        if target.usesMyIP && upstream == nil {
-            surveyStatus = "缺少 MyIP 线路，仍在使用原场景"
+        if target.usesProxyOverride && upstream == nil {
+            surveyStatus = "缺少代理线路，仍在使用原场景"
             return
         }
         if previous.network == network, previous.policyID != target.policyID,
@@ -699,7 +699,7 @@ extension LocalProxyModel {
             return
         }
         guard let port = Int(portText) else { return }
-        let node = target.usesMyIP ? automaticNode : "", tunnelMode = useTUN
+        let node = target.usesProxyOverride ? automaticNode : "", tunnelMode = useTUN
         let login = vpn ? credentials : nil
         surveyStatus = "正在准备新场景…"
         let prepared = await Task.detached(priority: .userInitiated) { () -> Bool in

@@ -136,7 +136,7 @@ struct LocalMenuPanel: View {
         switch model.mode {
         case .automatic: model.selection == nil ? "等待识别" : model.currentScenario?.name ?? "未选择"
         case .company: model.currentScenario?.name ?? "未选择"
-        case .ai, .myIP: model.mode.rawValue
+        case .ai, .globalProxy: model.mode.rawValue
         }
     }
 
@@ -147,7 +147,7 @@ struct LocalMenuPanel: View {
             if model.pendingLogin != nil {
                 row("lock.shield", "公司 VPN", "等待登录", .controls)
             } else if model.needsUpstream {
-                row("network", "MyIP 线路", model.upstream?.name ?? "未选择", .lines)
+                row("network", "代理线路", model.upstream?.name ?? "未选择", .lines)
             } else {
                 let fallback = model.currentScenario?.defaultOutbound.map(DomainRoute.label) ?? "未选择"
                 row("arrow.triangle.branch", "默认出口", fallback, .routes)

@@ -8,7 +8,7 @@ private func formattedTraffic(_ bytes: Int64) -> String {
 private extension UsageExit {
     var color: Color {
         switch self {
-        case .myip, .socks: XDialPalette.accent
+        case .selectedProxy, .socks: XDialPalette.accent
         case .direct: XDialPalette.download
         case .vpn: XDialPalette.duration
         case .other: XDialPalette.textSecondary

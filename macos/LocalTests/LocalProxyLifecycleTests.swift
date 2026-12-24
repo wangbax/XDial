@@ -35,6 +35,9 @@ struct LocalProxyLifecycleTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         try checkConfiguration(root)
+        precondition(AccessMode(savedValue: "MyIP 代理") == .globalProxy)
+        precondition(AccessMode(savedValue: "全局代理") == .globalProxy)
+        precondition(AccessMode(savedValue: "自动场景") == .automatic)
         let defaults = UserDefaults.standard
         let saved = ["linkedProxyServices", "lastUsedTUN", "listenPort"].map { ($0, defaults.object(forKey: $0)) }
         defer { for (key, value) in saved { defaults.set(value, forKey: key) } }
@@ -60,6 +63,19 @@ struct LocalProxyLifecycleTests {
         let line = Line(id: "fixture", name: "test", type: "socks", socksServer: "127.0.0.1",
                         socksPort: 19888, socksUsername: "", socksPassword: "")
         precondition(model.select(line))
+        let proxyIndex = 0
+        let key = model.scene!.bindings[proxyIndex].ruleSetID
+        let savedRoute = defaults.object(forKey: key)
+        defer { defaults.set(savedRoute, forKey: key) }
+        model.route(proxyIndex).wrappedValue = "local"
+        let before = model.scene!.bindings
+        var renamed = line
+        renamed.name = "首尔 · 备用"
+        precondition(model.select(renamed))
+        precondition(model.selectedID == line.id && model.scene!.bindings == before)
+        precondition(model.diagnosticLineName("local") == renamed.name)
+        let group = LocalRoutes.groups(for: model)[proxyIndex]
+        precondition(group.label == renamed.name && group.domains.allSatisfy { $0.label == renamed.name })
         model.start()
         try await waitUntilIdle(model)
         precondition(model.running && loopback(port, Darwin.connect))
@@ -127,7 +143,12 @@ private func checkConfiguration(_ root: URL) throws {
     let user = UUID().uuidString, password = UUID().uuidString
     let node = Line(id:"managed-test",name:"line",type:"socks",socksServer:"proxy.example",
                     socksPort:1080,socksUsername:user,socksPassword:password)
+    precondition(doc.importedName(for: node) == node.name)
     doc.lines.append(node)
+    precondition(doc.importedName(for: node) == "line · 2")
+    var unsafe = node
+    unsafe.name = "node-" + password
+    precondition(doc.importedName(for: unsafe) == "SOCKS5")
     let custom = ManagedRule(name:"test",domains:["example.com"],cidrs:["192.0.2.0/24"])
     doc.custom = [custom]
     let scene = Scenario(id:"copy",name:"copy",matchSSIDs:["test-office"],
@@ -139,7 +160,12 @@ private func checkConfiguration(_ root: URL) throws {
     let file = store.directory.appendingPathComponent("workspace.json")
     let raw = try String(contentsOf:file,encoding:.utf8)
     precondition(!raw.contains(user) && !raw.contains(password) && secrets.items.count == 1)
+    var renamed = doc
+    renamed.lines[renamed.lines.count - 1].name = "办公 · 东京"
+    let keys = secrets.items
+    try store.save(renamed, replacing: doc)
     let restored = try store.load(template:preset)
+    precondition(restored.line(node.id)?.name == "办公 · 东京" && secrets.items == keys)
     precondition(restored.line(node.id)?.socksPassword == password)
     precondition(restored.scenarios == doc.scenarios && restored.regions == doc.regions)
     var checked = restored

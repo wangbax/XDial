@@ -64,11 +64,13 @@ struct LocalRoutes: View {
     private var filter: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     static func groups(for model: LocalProxyModel) -> [RouteGroup] {
+        let proxyName = model.upstream?.name
         if model.mode == .automatic {
             guard let choice = model.selection, let scenario = model.currentScenario,
                   let services = scenario.services else { return [] }
             var result = services.enumerated().map { i, service in
-                RouteGroup(name: service.name, index: i, domains: service.routes(usesMyIP: choice.usesMyIP))
+                RouteGroup(name: service.name, index: i,
+                           domains: service.routes(usesProxyOverride: choice.usesProxyOverride, proxyName: proxyName))
             }
             result.append(RouteGroup(name: "其他请求", index: nil, domains: [], fallback: scenario.defaultOutbound ?? ""))
             return result
@@ -77,12 +79,14 @@ struct LocalRoutes: View {
         var result: [RouteGroup] = []
         for (i, binding) in scene.bindings.enumerated() {
             guard let rule = model.profile.ruleSets.first(where: { $0.id == binding.ruleSetID }) else { continue }
-            let rows = rule.domains.map { DomainRoute(domain: $0, outbound: binding.lineID) }
+            let exit = DomainRoute.displayExit(binding.lineID, proxyName: proxyName)
+            let rows = rule.domains.map { DomainRoute(domain: $0, outbound: exit) }
             result.append(RouteGroup(name: rule.name, index: i, domains: rows))
         }
         let fallback = model.mode == .company ? model.currentScenario?.defaultOutbound : scene.defaultLineID
         if let fallback {
-            result.append(RouteGroup(name: "其他请求", index: nil, domains: [], fallback: fallback))
+            result.append(RouteGroup(name: "其他请求", index: nil, domains: [],
+                                     fallback: DomainRoute.displayExit(fallback, proxyName: proxyName)))
         }
         return result
     }
@@ -106,11 +110,11 @@ struct LocalRoutes: View {
             } else if model.mode == .automatic && model.currentScenario?.services == nil {
                 DashboardEmpty(symbol: "exclamationmark.triangle", title: "暂时无法读取域名规则", detail: "可在连接日志中查看实际出口。")
                     .dashboardCard()
-            } else if model.mode == .myIP && !model.nodes.isEmpty {
+            } else if model.mode == .globalProxy && !model.nodes.isEmpty {
                 let lines = model.nodes.filter {
                     filter.isEmpty || "\($0.name) \($0.socksServer):\($0.socksPort)".localizedCaseInsensitiveContains(filter)
                 }
-                choices("MyIP 线路", items: lines) { line in
+                choices("代理线路", items: lines) { line in
                     choiceRow(icon: "network", name: line.name,
                               detail: "\(line.socksServer):\(String(line.socksPort))", selected: model.selectedID == line.id) {
                         if !model.select(line) { model.message = "线路不可用。" }
@@ -126,7 +130,7 @@ struct LocalRoutes: View {
                     }
                 }
             } else if model.mode != .automatic && model.scene == nil {
-                DashboardEmpty(symbol: "network", title: "请选择 MyIP 线路", detail: "在「配置 → 代理线路」中添加或导入 SOCKS5 线路。")
+                DashboardEmpty(symbol: "network", title: "请选择代理线路", detail: "在「配置 → 代理线路」中添加或导入 SOCKS5 线路。")
                     .dashboardCard()
             } else {
                 let rows = Self.groups(for: model).compactMap(matching)
@@ -160,19 +164,20 @@ struct LocalRoutes: View {
         switch model.mode {
         case .automatic:
             guard model.selection != nil else { return "根据 Wi-Fi 和直连出口自动选择场景" }
-            if model.needsUpstream && model.upstream == nil { return "请先在网络控制中添加 MyIP 线路。下方显示配置的出口。" }
+            if model.needsUpstream && model.upstream == nil { return "请先在「配置 → 代理线路」中添加 SOCKS5 线路。下方显示配置的出口。" }
             let groups = Self.groups(for: model)
             if groups.contains(where: { $0.domains.contains { $0.alternative != nil } }) {
                 return "展开查看域名出口和可能改道的条件。可在连接日志中核对实际出口。"
             }
             return groups.filter { $0.index != nil }.map { "\($0.name) → \($0.label)" }.joined(separator: "    ·    ")
         case .ai:
-            return "按服务选择直连或 MyIP，未命中的请求使用默认规则。"
+            guard let line = model.upstream else { return "可按服务选择直连或代理线路。" }
+            return "按服务选择直连或「\(line.name)」，未命中的请求使用默认规则。"
         case .company:
             let exit = DomainRoute.label(model.currentScenario?.defaultOutbound ?? "")
             let policy = model.includeAI ? "AI 服务优先使用自选出口。" : "可在网络控制中开启 AI 分流。"
             return "未命中规则时使用\(exit)。\(policy)"
-        case .myIP:
+        case .globalProxy:
             return "所有进入 XDial 的请求都使用选中的 SOCKS5 线路。"
         }
     }
@@ -190,7 +195,8 @@ struct LocalRoutes: View {
                     }
                     if model.mode == .automatic { DashboardBadge(title: "自动匹配", symbol: "wand.and.stars") }
                 }
-                Text(summary).font(.system(size: 12)).foregroundStyle(XDialPalette.textSecondary).lineLimit(2)
+                Text(summary).font(.system(size: 12)).foregroundStyle(XDialPalette.textSecondary)
+                    .lineLimit(2).help(summary)
             }
             Spacer(minLength: 4)
             Button(action: showControls) {
@@ -227,7 +233,7 @@ struct LocalRoutes: View {
             HStack(spacing: 12) {
                 DashboardIcon(symbol: icon, color: selected ? XDialPalette.accent : XDialPalette.textSecondary)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(name).font(.system(size: 14, weight: .semibold))
+                    Text(name).font(.system(size: 14, weight: .semibold)).help(name)
                     Text(detail).font(.system(size: 12)).foregroundStyle(XDialPalette.textSecondary).help(detail)
                 }.lineLimit(1).truncationMode(.middle)
                 Spacer()
@@ -287,9 +293,11 @@ struct LocalRoutes: View {
                 .accessibilityLabel(canExpand ? (open ? "折叠 " : "展开 ") + group.name : group.name)
                 if model.locked || model.mode == .automatic || (model.mode == .company && group.index == nil) {
                     DashboardBadge(title: group.label, symbol: group.symbol, color: group.badgeColor)
+                        .frame(maxWidth: 240, alignment: .trailing).help(group.label)
                 } else {
                     LocalSegments(title: group.name, selection: model.route(group.index),
-                                  choices: [("direct", "直连"), ("local", "MyIP")]).frame(width: 148)
+                                  choices: [("direct", "直连"), ("local", model.upstream?.name ?? "未选择代理")])
+                        .frame(width: 210)
                 }
                 if canExpand {
                     LocalIconButton(symbol: "chevron.down",
@@ -300,7 +308,7 @@ struct LocalRoutes: View {
             }
             if open && !group.domains.isEmpty {
                 LocalDivider()
-                let wide = group.domains.contains { $0.alternative != nil || $0.domain.count > 30 }
+                let wide = group.domains.contains { $0.alternative != nil || $0.domain.count > 30 || $0.label.count > 6 }
                 LazyVGrid(columns: [GridItem(wide ? .flexible() : .adaptive(minimum: 334), spacing: 14)], spacing: 5) {
                     ForEach(group.domains) { route in domainRow(route) }
                 }.padding(.vertical, 12)
@@ -323,7 +331,8 @@ struct LocalRoutes: View {
             Text(domain).textSelection(.enabled).lineLimit(1).truncationMode(.middle).help(domain)
             Spacer(minLength: 3)
             DashboardBadge(title: route.label, color: RouteGroup.color(for: route.outbound))
-                .fixedSize().accessibilityLabel("\(domain) → \(route.label)")
+                .frame(maxWidth: 260, alignment: .trailing).help(route.label)
+                .accessibilityLabel("\(domain) → \(route.label)")
             LocalIconButton(symbol: copied?.domain == domain ? "checkmark" : "doc.on.doc", label: "复制 \(domain)", action: copy)
         }
         .font(.system(size: 12)).padding(.leading, 12).padding(.trailing, 4).frame(height: 34)

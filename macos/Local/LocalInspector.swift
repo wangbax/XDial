@@ -35,8 +35,8 @@ struct LocalInspector: View {
     @State private var reset: Task<Void, Never>?
 
     private var modes: [(AccessMode, String)] {
-        if model.scenarios.isEmpty { return [(.ai, "AI 分流"), (.myIP, "MyIP 代理")] }
-        return [(.automatic, "自动"), (.ai, "AI 分流"), (.myIP, "MyIP"), (.company, "公司网络")]
+        if model.scenarios.isEmpty { return [(.ai, "AI 分流"), (.globalProxy, "全局代理")] }
+        return [(.automatic, "自动"), (.ai, "AI 分流"), (.globalProxy, "全局"), (.company, "公司网络")]
     }
 
     var body: some View {
@@ -186,7 +186,7 @@ struct LocalInspector: View {
     private var upstream: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                panelTitle("MyIP 线路", symbol: "network")
+                panelTitle("代理线路", symbol: "network")
                 Spacer()
                 Menu("选择线路") {
                     if !model.nodes.isEmpty {
@@ -209,9 +209,9 @@ struct LocalInspector: View {
                 VStack(alignment: .leading, spacing: 3) {
                     if let line = model.upstream {
                         let host = "\(line.socksServer):\(String(line.socksPort))"
-                        Text(host).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                            .textSelection(.enabled).help(host)
-                        Text("SOCKS5  ·  \(line.name)").font(.caption).foregroundStyle(XDialPalette.textSecondary)
+                        Text(line.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle).help(line.name)
+                        Text("SOCKS5  ·  \(host)").font(.caption).foregroundStyle(XDialPalette.textSecondary)
+                            .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(host)
                     } else {
                         Text("未选择上游线路")
                     }

@@ -33,7 +33,7 @@ struct LocalConfigurationView: View {
     private var editable: Bool { model.configurationReady && !model.locked }
     private var info: (String, String, String) {
         switch tab {
-        case .lines: ("network", "线路库", "选中的 SOCKS5 用于 MyIP 和 AI 分流。场景规则可以单独指定线路。")
+        case .lines: ("network", "线路库", "全局代理和 AI 分流使用选中的 SOCKS5 线路。场景规则可另选线路。")
         case .scenes: ("square.stack.3d.up.fill", "自动场景", "优先匹配 Wi-Fi，再按出口地区选择。星号 * 表示其余地区。")
         case .rules: ("arrow.triangle.branch", "匹配规则", "预置规则随应用更新。自定义域名或网段后，在场景中绑定出口并排序。")
         }
@@ -101,9 +101,12 @@ struct LocalConfigurationView: View {
                 let detail = socks ? "SOCKS5  ·  \(line.socksServer):\(line.socksPort)" : vpn ? "公司 VPN  ·  " + line.vpnServer : "直连  ·  使用当前网络"
                 row(vpn ? "lock.shield.fill" : socks ? "globe" : "arrow.up.right", line.name, detail,
                     color: vpn ? XDialPalette.duration : socks ? XDialPalette.accent : XDialPalette.download) {
-                    if selected { DashboardBadge(title:"MyIP 当前线路", symbol:"checkmark") }
+                    if selected { DashboardBadge(title:"已选用", symbol:"checkmark") }
                     else if socks {
-                        Button("设为 MyIP") { _ = model.select(line) }.buttonStyle(LocalActionStyle()).disabled(!editable)
+                        Button("选用") {
+                            if !model.select(line) { model.message = "线路不可用。" }
+                        }.buttonStyle(LocalActionStyle()).disabled(!editable)
+                            .accessibilityLabel("选用 " + line.name)
                     }
                     if socks || vpn { actions(.line(line)) }
                     else { DashboardBadge(title:"系统", color:XDialPalette.textSecondary) }
@@ -159,7 +162,7 @@ struct LocalConfigurationView: View {
         HStack(spacing: 12) {
             DashboardIcon(symbol:icon,color:color)
             VStack(alignment:.leading,spacing:5) {
-                Text(name).font(.system(size:14,weight:.semibold)).lineLimit(1)
+                Text(name).font(.system(size:14,weight:.semibold)).lineLimit(1).truncationMode(.middle).help(name)
                 Text(detail).foregroundStyle(XDialPalette.textSecondary).font(.system(size:12))
                     .lineLimit(1).truncationMode(.middle).help(detail)
             }
@@ -341,7 +344,7 @@ private struct ConfigurationEditor: View {
                 textBlock("Wi-Fi 名称",text:$ssids,hint:"每行一个，优先于地区",height:50)
                 textBlock("出口地区",text:$regions,hint:"如 CN, HK, MO 或 *",height:50)
             }
-            Toggle("将匹配的 Wi-Fi 视为公司网络，Gemini 和 Claude 优先走 MyIP", isOn:$office)
+            Toggle("将匹配的 Wi-Fi 视为公司网络", isOn:$office)
                 .toggleStyle(.switch).controlSize(.small).font(.system(size:12)).padding(.horizontal,4)
             HStack {
                 Text("分流顺序").font(.headline)
@@ -362,7 +365,7 @@ private struct ConfigurationEditor: View {
                     }
                 }
             }.padding(.horizontal,12).dashboardCard()
-            DashboardNote(text:"自动模式下，公司 Wi-Fi 或中国大陆、香港、澳门出口的 Gemini 和 Claude 优先使用当前 MyIP。")
+            DashboardNote(text:"自动模式下，连接公司 Wi-Fi 或出口在中国大陆、香港、澳门时，Gemini 和 Claude 优先使用所选代理线路。")
         }
     }
 

@@ -28,12 +28,14 @@ enum UsagePeriod: String, CaseIterable {
 }
 
 enum UsageExit: String, CaseIterable {
-    case direct, myip, socks, vpn, other
+    // Preserve the engine and SQLite key. Historical totals are grouped by
+    // exit role and cannot be attributed to today's selected line.
+    case direct, selectedProxy = "myip", socks, vpn, other
     var label: String {
         switch self {
         case .direct: "直连"
-        case .myip: "MyIP"
-        case .socks: "SOCKS5"
+        case .selectedProxy: "所选代理"
+        case .socks: "场景代理"
         case .vpn: "公司 VPN"
         case .other: "其他"
         }

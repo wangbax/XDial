@@ -72,6 +72,7 @@ struct LocalSegments<Value: Hashable>: View {
             ForEach(choices, id: \.0) { value, label in
                 let selected = selection == value
                 Button(label) { selection = value }
+                    .lineLimit(1).truncationMode(.middle).help(label)
                     .buttonStyle(SegmentStyle(selected: selected, prominent: prominent, indicator: indicator))
                     .accessibilityLabel("\(title) · \(label)")
                     .accessibilityAddTraits(selected ? .isSelected : [])

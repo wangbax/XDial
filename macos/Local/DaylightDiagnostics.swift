@@ -39,12 +39,14 @@ struct DaylightLatency: View {
                 } label: {
                     HStack(spacing: 7) {
                         Image(systemName: "arrow.left.arrow.right")
-                        Text(selected.map { "直连与 " + $0.name } ?? "仅直连").lineLimit(1)
+                        Text(selected.map { "直连与 " + $0.name } ?? "仅直连")
+                            .lineLimit(1).truncationMode(.middle).frame(maxWidth: 176)
                     }
                     .font(.system(size: 12, weight: .medium))
                     .padding(.horizontal, 14).frame(height: 34).background(XDialPalette.canvas, in: Capsule())
-                }.menuStyle(.borderlessButton).menuIndicator(.visible).fixedSize()
-                    .disabled(busy).accessibilityLabel("对比线路")
+                }.menuStyle(.borderlessButton).menuIndicator(.visible)
+                    .frame(maxWidth: 236, alignment: .trailing)
+                    .disabled(busy).accessibilityLabel("对比线路").help(selected?.name ?? "仅直连")
                 Button(action: toggle) {
                     Label(busy ? "停止测速" : "开始测速", systemImage: busy ? "stop.fill" : "play.fill")
                 }.buttonStyle(LocalActionStyle(prominent: true)).disabled(!busy && targets.isEmpty)
@@ -86,9 +88,9 @@ struct DaylightLatency: View {
                           case .elapsed(let proxy) = results[host + "/" + selection] {
                     let difference = abs(direct - proxy)
                     let name = direct <= proxy ? "直连" : selected.name
-                    DashboardBadge(title: difference == 0 ? "耗时相同" : "\(name) 快 \(difference) ms",
-                                   color: direct < proxy ? XDialPalette.download : XDialPalette.accent)
-                        .fixedSize()
+                    let comparison = difference == 0 ? "耗时相同" : "\(name) 快 \(difference) ms"
+                    DashboardBadge(title: comparison, color: direct < proxy ? XDialPalette.download : XDialPalette.accent)
+                        .frame(maxWidth: 134, alignment: .trailing).help(comparison)
                 }
             }
             Spacer(minLength: 0)
@@ -111,8 +113,8 @@ struct DaylightLatency: View {
         case nil: ratio = 0; label = "待测"
         }
         return HStack(spacing: 10) {
-            Text(name).foregroundStyle(XDialPalette.textSecondary).frame(width: 46, alignment: .leading)
-                .lineLimit(1).truncationMode(.middle).help(name)
+            Text(name).foregroundStyle(XDialPalette.textSecondary).lineLimit(1).truncationMode(.middle)
+                .frame(width: 78, alignment: .leading).help(name)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(XDialPalette.canvas)
@@ -209,7 +211,7 @@ struct DaylightLog: View {
             }.frame(maxWidth: .infinity, alignment: .leading).help("\(row.network) · \(row.host) · \(row.port)")
             Text(ruleName(row)).frame(width: 90, alignment: .leading).foregroundStyle(XDialPalette.textSecondary)
             DashboardBadge(title: outbound, color: row.outbound == "direct" ? XDialPalette.textSecondary : XDialPalette.accent)
-                .frame(width: 112, alignment: .leading).help(row.outbound)
+                .frame(width: 112, alignment: .leading).help(outbound)
             HStack(spacing: 6) {
                 Circle().fill(color).frame(width: 6, height: 6)
                 Text(result(row)).monospacedDigit().foregroundStyle(success ? XDialPalette.textPrimary : color)

@@ -33,8 +33,9 @@ struct LocalUsageTests {
             precondition(week.buckets.count == 7 && week.total.down == 1000)
             let month = try db.report(.init(period: .month), now: today)
             precondition(month.buckets.count == 30 && month.total.down == 1100)
-            let specific = try db.report(.init(exit: .myip, query: "ABC."), now: today)
+            let specific = try db.report(.init(exit: .selectedProxy, query: "ABC."), now: today)
             precondition(specific.rows.count == 1 && specific.total.down == 100)
+            precondition(specific.rows[0].exit.label == "所选代理" && UsageExit.socks.label == "场景代理")
             let literal = try db.report(.init(query: "' OR 1=1 --"), now: today)
             precondition(literal.rows.isEmpty && literal.total.total == 0)
             do { try db.setLimit(0); fatalError("accepted zero") } catch UsageError.limit {}
