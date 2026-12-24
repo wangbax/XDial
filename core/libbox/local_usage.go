@@ -13,8 +13,9 @@ import (
 // Only the independent macOS app installs this buffer. The connection log
 // remains separate and its on-screen lifetime is unchanged.
 type localUsage struct {
-	mu      sync.Mutex
-	pending map[usageKey]trafficTotals
+	mu          sync.Mutex
+	pending     map[usageKey]trafficTotals
+	directBytes int64 // cumulative across history drains, only for the exit map
 }
 
 type usageKey struct {
@@ -65,6 +66,9 @@ func (u *localUsage) add(key usageKey, up, down int64) {
 	key.Minute = time.Now().Unix() / 60
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	if key.Exit == "direct" {
+		u.directBytes += up + down
+	}
 	if u.pending == nil {
 		u.pending = make(map[usageKey]trafficTotals)
 	}

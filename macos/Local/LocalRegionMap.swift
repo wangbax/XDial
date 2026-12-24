@@ -48,16 +48,64 @@ private struct WorldMap: Decodable {
     }
 }
 
-struct LocalRegionMap: View, Equatable {
+// Both the dashed guide and the travelling highlight follow this same curve.
+private struct ExitArc {
+    let origin: CGPoint
+    let entry: CGPoint
+    let path: Path
+
+    init(size: CGSize) {
+        origin = CGPoint(x: size.width / 2, y: size.height / 2)
+        entry = CGPoint(x: origin.x + min(138, size.height * 0.27), y: 0)
+        var arc = Path()
+        arc.move(to: entry)
+        arc.addQuadCurve(to: origin, control: CGPoint(x: origin.x + 6, y: origin.y * 0.36))
+        path = arc
+    }
+
+    func draw(_ pulse: LocalTraffic.Pulse, age: Double, in context: inout GraphicsContext) {
+        let travel = LocalTraffic.Pulse.travel
+        guard age >= 0, age < LocalTraffic.Pulse.duration else { return }
+        let color = XDialPalette.accent
+        if age < travel {
+            let head = age / travel
+            let tail = max(0, head - 0.30)
+            let trail = path.trimmedPath(from: tail, to: head)
+            guard let tip = trail.currentPoint else { return }
+            let fade = min(1, head * 5, (1 - head) * 12)
+            let start = path.trimmedPath(from: 0, to: tail).currentPoint ?? entry
+            let ink = Gradient(colors: [color.opacity(0), color.opacity(fade)])
+            context.stroke(trail, with: .linearGradient(ink, startPoint: start, endPoint: tip),
+                           style: StrokeStyle(lineWidth: 1.8 + pulse.strength, lineCap: .round))
+            let r = 3.2 + pulse.strength
+            context.fill(circle(tip, r * 2.3), with: .radialGradient(
+                Gradient(colors: [color.opacity(0.44 * fade), color.opacity(0)]),
+                center: tip, startRadius: r, endRadius: r * 2.3))
+            context.fill(circle(tip, r), with: .color(color.opacity(fade)))
+            context.fill(circle(tip, r * 0.48), with: .color(XDialPalette.surface.opacity(fade)))
+        } else {
+            let t = (age - travel) / (LocalTraffic.Pulse.duration - travel)
+            let radius = 8 + (36 + 10 * pulse.strength) * (1 - (1 - t) * (1 - t))
+            let wave = circle(origin, radius)
+            context.stroke(wave, with: .color(color.opacity(0.8 * (1 - t))), lineWidth: 2 - t)
+            context.fill(wave, with: .color(color.opacity(0.12 * (1 - t))))
+        }
+    }
+
+    private func circle(_ center: CGPoint, _ radius: CGFloat) -> Path {
+        Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: 2 * radius, height: 2 * radius))
+    }
+}
+
+private struct RegionBackdrop: View, Equatable {
     let region: String
 
     var body: some View {
         let world = WorldMap.shared
         let center = world?.centers[region]
-        ZStack {
-            Canvas { context, size in
-                world?.draw(in: context, size: size, center: center)
-            }
+        Canvas { context, size in
+            world?.draw(in: context, size: size, center: center)
+        }
             .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .white.opacity(0.24), location: 0.25),
                                          .init(color: .white, location: 0.4), .init(color: .white, location: 0.6),
                                          .init(color: .white.opacity(0.24), location: 0.75), .init(color: .clear, location: 1)],
@@ -65,17 +113,29 @@ struct LocalRegionMap: View, Equatable {
             .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .white, location: 0.23),
                                          .init(color: .white, location: 0.7), .init(color: .clear, location: 1)],
                                  startPoint: .top, endPoint: .bottom))
-            if center != nil {
+    }
+}
+
+struct LocalRegionMap: View, Equatable {
+    let region: String
+    var pulses: [LocalTraffic.Pulse] = []
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static func == (lhs: LocalRegionMap, rhs: LocalRegionMap) -> Bool {
+        lhs.region == rhs.region && lhs.pulses == rhs.pulses
+    }
+
+    var body: some View {
+        ZStack {
+            RegionBackdrop(region: region).equatable()
+            if WorldMap.shared?.centers[region] != nil {
                 let name = Locale(identifier: "en").localizedString(forRegionCode: region) ?? region
                 // A single open arc guides the eye to the marker without inventing a destination.
                 Canvas { context, size in
-                    let origin = CGPoint(x: size.width / 2, y: size.height / 2)
-                    let end = CGPoint(x: origin.x + size.height * 0.27, y: 0)
-                    var arc = Path()
-                    arc.move(to: CGPoint(x: origin.x, y: origin.y - 27))
-                    arc.addQuadCurve(to: end, control: CGPoint(x: origin.x + 10, y: origin.y * 0.32))
+                    let arc = ExitArc(size: size)
                     let gradient = Gradient(colors: [XDialPalette.accent.opacity(0.88), XDialPalette.accent.opacity(0.04)])
-                    context.stroke(arc, with: .linearGradient(gradient, startPoint: origin, endPoint: end),
+                    context.stroke(arc.path.trimmedPath(from: 0, to: 0.88),
+                                   with: .linearGradient(gradient, startPoint: arc.origin, endPoint: arc.entry),
                                    style: StrokeStyle(lineWidth: 1.35, lineCap: .round, dash: [5, 7]))
                 }
                 RadialGradient(colors: [XDialPalette.accent.opacity(0.17), .clear],
@@ -84,6 +144,17 @@ struct LocalRegionMap: View, Equatable {
                 Circle().fill(XDialPalette.accent.opacity(0.13))
                     .overlay { Circle().stroke(XDialPalette.accent.opacity(0.4), lineWidth: 1) }
                     .frame(width: 42, height: 42)
+                if !reduceMotion && !pulses.isEmpty {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30)) { _ in
+                        let now = ProcessInfo.processInfo.systemUptime
+                        Canvas { context, size in
+                            let arc = ExitArc(size: size)
+                            for pulse in pulses {
+                                arc.draw(pulse, age: now - pulse.start, in: &context)
+                            }
+                        }
+                    }
+                }
                 Circle().fill(XDialPalette.accent).frame(width: 17, height: 17)
                     .overlay { Circle().strokeBorder(XDialPalette.surface, lineWidth: 3) }
                     .shadow(color: XDialPalette.accent.opacity(0.5), radius: 5, y: 1)

@@ -124,9 +124,11 @@ final class LocalProxyModel: ObservableObject, LineDiagnosticsSource {
         usage.clear()
     }
 
-    func trafficSnapshot() -> ProviderTrafficSnapshot? {
-        guard let engine else { return nil }
-        return try? JSONDecoder().decode(ProviderTrafficSnapshot.self, from: Data(engine.trafficTotals().utf8))
+    func trafficSnapshot() -> (totals: ProviderTrafficSnapshot, directBytes: Int64)? {
+        guard let engine,
+              let totals = try? JSONDecoder().decode(ProviderTrafficSnapshot.self, from: Data(engine.trafficTotals().utf8))
+        else { return nil }
+        return (totals, engine.localDirectBytes())
     }
 
     private var monitor: Task<Void, Never>?

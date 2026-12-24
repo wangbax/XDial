@@ -138,7 +138,8 @@ struct LocalProxyView: View {
             while !Task.isCancelled {
                 now = Date()
                 if let snapshot = model.trafficSnapshot() {
-                    traffic.sample(snapshot, at: ProcessInfo.processInfo.systemUptime)
+                    traffic.sample(snapshot.totals, at: ProcessInfo.processInfo.systemUptime,
+                                   directBytes: snapshot.directBytes, region: model.selection?.region ?? "")
                 }
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
             }

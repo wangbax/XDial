@@ -3,20 +3,48 @@ import Foundation
 /// A session owns one engine. Rates use monotonic elapsed time so that a
 /// delayed UI update cannot appear as a spike. No connection log is opened.
 struct LocalTraffic {
+    struct Pulse: Equatable {
+        let start: TimeInterval
+        let strength: Double
+        static let travel = 0.92
+        static let duration = travel + 0.96
+    }
+
+    private(set) var pulses: [Pulse] = []
+    private(set) var region = ""
+    private var directBytes: Int64 = 0
     private(set) var totals = ProviderTrafficSnapshot(downloadBytes: 0, uploadBytes: 0)
     private(set) var downloads: [Double] = []
     private(set) var uploads: [Double] = []
     private var sampledAt: TimeInterval?
     static let capacity = 60
 
-    mutating func sample(_ snapshot: ProviderTrafficSnapshot, at now: TimeInterval) {
-        defer { totals = snapshot; sampledAt = now }
+    mutating func sample(_ snapshot: ProviderTrafficSnapshot, at now: TimeInterval,
+                         directBytes: Int64 = 0, region: String = "") {
+        defer {
+            totals = snapshot
+            sampledAt = now
+            self.directBytes = directBytes
+            self.region = region
+        }
         guard let previous = sampledAt, now > previous, now - previous < 5,
               snapshot.uploadBytes >= totals.uploadBytes,
               snapshot.downloadBytes >= totals.downloadBytes else {
             downloads.removeAll()
             uploads.removeAll()
+            pulses.removeAll()
             return
+        }
+        // One arrival per active interval. Never replay bytes from another
+        // region, a new engine, or time spent away from the dashboard.
+        if region.isEmpty || self.region != region || directBytes < self.directBytes || now - previous > 2 {
+            pulses.removeAll()
+        } else {
+            pulses.removeAll { now - $0.start >= Pulse.duration }
+            if directBytes > self.directBytes {
+                let rate = Double(directBytes - self.directBytes) / (now - previous)
+                pulses.append(Pulse(start: now, strength: min(1, log10(1 + rate) / 6)))
+            }
         }
         downloads.append(Double(snapshot.downloadBytes - totals.downloadBytes) / (now - previous))
         uploads.append(Double(snapshot.uploadBytes - totals.uploadBytes) / (now - previous))

@@ -54,6 +54,27 @@ func TestLocalUsagePacketAndFlow(t *testing.T) {
 	}
 }
 
+func TestLocalUsageMapOnlyCountsDirect(t *testing.T) {
+	l := newLocalEngine()
+	for _, tag := range []string{"proxy-local", "proxy-managed-sample", "vpn", "other"} {
+		flow := l.traffic.RoutedFlow(context.Background(), adapter.InboundContext{}, nil, &routingProbeTestOutbound{tag: tag})
+		flow.CountForward(15)
+		flow.CountReverse(23)
+	}
+	if l.LocalDirectBytes() != 0 || New(nil).LocalDirectBytes() != 0 {
+		t.Fatal("unexpected direct activity")
+	}
+	flow := l.traffic.RoutedFlow(context.Background(), adapter.InboundContext{}, nil, &routingProbeTestOutbound{tag: "direct"})
+	flow.CountForward(5)
+	if l.LocalDirectBytes() != 5 || l.DrainLocalUsage() == "[]" {
+		t.Fatal("map read lost traffic history")
+	}
+	flow.CountReverse(11)
+	if l.LocalDirectBytes() != 16 {
+		t.Fatal("history drain reset direct activity")
+	}
+}
+
 func TestLocalUsagePrivateFields(t *testing.T) {
 	l := newLocalEngine()
 	for _, name := range []string{"192.0.2.1", "2001:db8::1", "https://example.org/private", "user@example.org"} {
@@ -98,7 +119,7 @@ func TestLocalUsageConcurrentDrains(t *testing.T) {
 			total.DownloadBytes += row.DownloadBytes
 		}
 	}
-	if total.UploadBytes != 10000 || total.DownloadBytes != 20000 {
+	if total.UploadBytes != 10000 || total.DownloadBytes != 20000 || l.LocalDirectBytes() != 30000 {
 		t.Fatal("missing or duplicate data")
 	}
 }

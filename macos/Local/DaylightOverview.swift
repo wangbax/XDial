@@ -42,7 +42,8 @@ struct DaylightOverview: View {
             let compact = geometry.size.height < 560
             VStack(spacing: compact ? 10 : 14) {
                 ZStack(alignment: .bottom) {
-                    LocalRegionMap(region: region).equatable()
+                    LocalRegionMap(region: region, pulses: model.running && !model.stopping && traffic.region == region
+                                   ? traffic.pulses : []).equatable()
                     metrics.padding(.bottom, compact ? 12 : 24)
                     power.padding(.bottom, compact ? 6 : 24)
                 }
