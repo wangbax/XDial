@@ -27,6 +27,10 @@ func loadCompanyPreset(dir string) (*config.Profile, error) {
 }
 
 func loadCompanySeed(dir string) (*seedcheck.Seed, error) {
+	return readCompanySeed(dir, nil)
+}
+
+func readCompanySeed(dir string, previews map[string]companyMatcher) (*seedcheck.Seed, error) {
 	if !filepath.IsAbs(dir) {
 		return nil, errCompanyPreset
 	}
@@ -48,6 +52,9 @@ func loadCompanySeed(dir string) (*seedcheck.Seed, error) {
 	for i := range p.RuleSets {
 		r := &p.RuleSets[i]
 		if r.Type != config.RuleSetTypeURL {
+			if previews != nil {
+				previews[r.ID] = previewMatcher(r, nil)
+			}
 			continue
 		}
 		name := manifest[r.URL]
@@ -55,13 +62,16 @@ func loadCompanySeed(dir string) (*seedcheck.Seed, error) {
 			return nil, errCompanyPreset
 		}
 		path := filepath.Join(rulesDir, name)
-		_, kind, _, err := readValidatedNERuleSet(path, "binary", maxNERuleSetBytes)
+		content, kind, _, err := readValidatedNERuleSet(path, "binary", maxNERuleSetBytes)
 		if err != nil || kind == config.RuleSetMatchUnknown {
 			return nil, errCompanyPreset
 		}
 		r.URL = "file://" + path
 		r.Format = "binary"
 		r.RuntimeMatchKind = kind
+		if previews != nil {
+			previews[r.ID] = previewMatcher(r, content)
+		}
 	}
 	if line := p.VPNLine(); line == nil || line.VPNServer == "" || !line.Enabled || line.VPNUsername != "" || line.VPNPassword != "" {
 		return nil, errCompanyPreset
@@ -70,12 +80,18 @@ func loadCompanySeed(dir string) (*seedcheck.Seed, error) {
 }
 
 func CompanyScenarios(directory string) (string, error) {
-	seed, err := loadCompanySeed(directory)
+	previews := make(map[string]companyMatcher)
+	seed, err := readCompanySeed(directory, previews)
 	if err != nil {
 		return "", err
 	}
+	return companyChoices(seed, previews)
+}
+
+func companyChoices(seed *seedcheck.Seed, previews map[string]companyMatcher) (string, error) {
 	p := seed.Profile
 	selected := p.ActiveScenarioID
+	defer func() { p.ActiveScenarioID = selected }()
 	var choices []map[string]any
 	for _, s := range p.Scenarios {
 		p.ActiveScenarioID = s.ID
@@ -86,10 +102,17 @@ func CompanyScenarios(directory string) (string, error) {
 			}
 		}
 		slices.Sort(regions)
+		var vpnID string
+		if vpn := p.ActiveVPNLine(); vpn != nil {
+			vpnID = vpn.ID
+		}
 		choices = append(choices, map[string]any{
-			"id": s.ID, "name": s.Name, "vpn": p.ActiveVPNLine() != nil,
+			"vpnID": vpnID,
+			"id":    s.ID, "name": s.Name, "vpn": p.ActiveVPNLine() != nil,
 			"preferred": selected == s.ID, "rules": len(s.Bindings),
 			"ssids": s.MatchSSIDs, "regions": regions,
+			"defaultOutbound": companyExit(p, s.DefaultLineID),
+			"services":        previewServices(p, s, previews),
 		})
 	}
 	raw, err := json.Marshal(choices)
@@ -145,7 +168,7 @@ func localCompanyProfile(directory, scenarioID, systemDNSJSON, aiJSON string, po
 }
 
 func startLoopback(raw []byte, vpn *config.Line, username, password string) (*Libbox, error) {
-	engine := New(nil)
+	engine := newLocalEngine()
 	engine.platform.kernelRoutedUnderlay = true
 	if vpn != nil {
 		if strings.TrimSpace(username) == "" || password == "" {

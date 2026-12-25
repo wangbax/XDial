@@ -284,6 +284,10 @@ func startLocalTUN(directory, scenarioID, dnsJSON, profileJSON, username, passwo
 	if err != nil {
 		return nil, err
 	}
+	return openConfiguredTunnel(raw, vpn, username, password, underlay, expectedInterface)
+}
+
+func openConfiguredTunnel(raw []byte, vpn *config.Line, username, password, underlay, expectedInterface string) (*LocalTunnel, error) {
 	if vpn != nil && (strings.TrimSpace(username) == "" || password == "") {
 		return nil, errors.New("请先登录公司 VPN")
 	}
@@ -292,7 +296,7 @@ func startLocalTUN(directory, scenarioID, dnsJSON, profileJSON, username, passwo
 		return nil, err
 	}
 	defer unix.Close(fd) // The platform duplicates the descriptor for sing-tun.
-	t := &LocalTunnel{box: New(nil), peer: peer, iface: name}
+	t := &LocalTunnel{box: newLocalEngine(), peer: peer, iface: name}
 	ready := false
 	defer func() {
 		if !ready {

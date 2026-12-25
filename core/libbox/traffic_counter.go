@@ -12,7 +12,7 @@ import (
 	N "github.com/sagernet/sing/common/network"
 )
 
-// trafficCounter 统计经过 sing-box Router 的全部用户流量，不区分 Line。
+// trafficCounter 统计经过 sing-box Router 的全部用户流量。
 //
 // AnyConnect 网桥自带的 VPNBridgeStats 只覆盖一条线路；TUN 层计数又拿不到
 // （fd 直接交给 sing-tun）。Router 是所有线路与直连的共同汇合点，所以在这里
@@ -23,59 +23,70 @@ import (
 type trafficCounter struct {
 	upload   atomic.Int64
 	download atomic.Int64
+	usage    *localUsage // nil outside the local desktop build
 }
 
 var _ adapter.ConnectionTracker = (*trafficCounter)(nil)
 
+func (c *trafficCounter) tracker(m adapter.InboundContext, out adapter.Outbound) *trafficFlowTracker {
+	t := &trafficFlowTracker{counter: c}
+	if c.usage != nil {
+		t.key = usageDestination(m, out)
+	}
+	return t
+}
+
 func (c *trafficCounter) RoutedConnection(
-	_ context.Context,
-	conn net.Conn,
-	_ adapter.InboundContext,
-	_ adapter.Rule,
-	_ adapter.Outbound,
+	_ context.Context, conn net.Conn, m adapter.InboundContext, _ adapter.Rule, out adapter.Outbound,
 ) net.Conn {
 	// 入站侧 conn：读到的是客户端发出的上行，写回的是下行。
-	return bufio.NewInt64CounterConn(
-		conn,
-		[]*atomic.Int64{&c.upload},
-		[]*atomic.Int64{&c.download},
-	)
+	if c.usage == nil {
+		return bufio.NewInt64CounterConn(conn, []*atomic.Int64{&c.upload}, []*atomic.Int64{&c.download})
+	}
+	t := c.tracker(m, out)
+	return bufio.NewCounterConn(conn, []N.CountFunc{t.upload}, []N.CountFunc{t.download})
 }
 
 func (c *trafficCounter) RoutedPacketConnection(
-	_ context.Context,
-	conn N.PacketConn,
-	_ adapter.InboundContext,
-	_ adapter.Rule,
-	_ adapter.Outbound,
+	_ context.Context, conn N.PacketConn, m adapter.InboundContext, _ adapter.Rule, out adapter.Outbound,
 ) N.PacketConn {
-	return bufio.NewInt64CounterPacketConn(
-		conn,
-		[]*atomic.Int64{&c.upload},
-		nil,
-		[]*atomic.Int64{&c.download},
-		nil,
-	)
+	if c.usage == nil {
+		return bufio.NewInt64CounterPacketConn(conn, []*atomic.Int64{&c.upload}, nil, []*atomic.Int64{&c.download}, nil)
+	}
+	t := c.tracker(m, out)
+	return bufio.NewCounterPacketConn(conn, []N.CountFunc{t.upload}, []N.CountFunc{t.download})
 }
 
 func (c *trafficCounter) RoutedFlow(
-	context.Context,
-	adapter.InboundContext,
-	adapter.Rule,
-	adapter.Outbound,
+	_ context.Context, m adapter.InboundContext, _ adapter.Rule, out adapter.Outbound,
 ) tun.FlowTracker {
-	return (*trafficFlowTracker)(c)
+	return c.tracker(m, out)
 }
 
-type trafficFlowTracker trafficCounter
+type trafficFlowTracker struct {
+	counter *trafficCounter
+	key     usageKey
+}
 
 var _ tun.FlowTracker = (*trafficFlowTracker)(nil)
 
+func (t *trafficFlowTracker) upload(n int64) {
+	t.counter.upload.Add(n)
+	if t.counter.usage != nil {
+		t.counter.usage.add(t.key, n, 0)
+	}
+}
+
+func (t *trafficFlowTracker) download(n int64) {
+	t.counter.download.Add(n)
+	if t.counter.usage != nil {
+		t.counter.usage.add(t.key, 0, n)
+	}
+}
+
 func (t *trafficFlowTracker) AttachFlow(tun.FlowHandle) {}
-
-func (t *trafficFlowTracker) CountForward(n int) { t.upload.Add(int64(n)) }
-
-func (t *trafficFlowTracker) CountReverse(n int) { t.download.Add(int64(n)) }
+func (t *trafficFlowTracker) CountForward(n int)        { t.upload(int64(n)) }
+func (t *trafficFlowTracker) CountReverse(n int)        { t.download(int64(n)) }
 
 func (t *trafficFlowTracker) FlowEstablished() {}
 

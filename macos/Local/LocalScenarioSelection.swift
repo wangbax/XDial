@@ -2,14 +2,63 @@ import CoreWLAN
 import Foundation
 import SystemConfiguration
 
+struct DomainRoute: Decodable, Identifiable, Equatable {
+    let domain, outbound: String
+    var alternative: String?
+    var id: String { domain }
+
+    // Match the scene preview's "socks:<name>" representation only in the
+    // view model. Routing and saved bindings always use the stable line ID.
+    static func displayExit(_ id: String, proxyName: String?) -> String {
+        guard id == "local", let proxyName, !proxyName.isEmpty else { return id }
+        return "socks:" + proxyName
+    }
+
+    static func label(_ exit: String) -> String {
+        switch exit {
+        case "direct": "直连"
+        case "vpn": "公司 VPN"
+        case "local": "未选择代理"
+        default: exit.hasPrefix("socks:") ? String(exit.dropFirst(6)) : "待确认"
+        }
+    }
+
+    var label: String {
+        let primary = Self.label(outbound)
+        guard let alternative else { return primary }
+        return "\(primary) · IP 等规则可改走\(Self.label(alternative))"
+    }
+}
+
+struct ServiceRoutes: Decodable {
+    let name: String
+    let allowsProxyOverride: Bool
+    let domains: [DomainRoute]
+
+    enum CodingKeys: String, CodingKey {
+        case name, domains
+        case allowsProxyOverride = "overrideMyIP"
+    }
+
+    func routes(usesProxyOverride: Bool, proxyName: String?) -> [DomainRoute] {
+        guard usesProxyOverride && allowsProxyOverride else { return domains }
+        let exit = DomainRoute.displayExit("local", proxyName: proxyName)
+        return domains.map { DomainRoute(domain: $0.domain, outbound: exit) }
+    }
+}
+
 struct CompanyScenario: Decodable, Identifiable {
     let id, name: String
     let vpn, preferred: Bool
+    var vpnID: String?
     let rules: Int
     var ssids: [String]?
     var regions: [String]?
+    var defaultOutbound: String?
+    var services: [ServiceRoutes]?
 
-    var isOffice: Bool { !vpn && !(ssids ?? []).isEmpty && (regions ?? []).isEmpty }
+    var office: Bool?
+    var isOffice: Bool { office ?? (!vpn && !(ssids ?? []).isEmpty && (regions ?? []).isEmpty) }
 }
 
 struct LocalNetwork: Equatable, Sendable {
@@ -77,8 +126,8 @@ struct LocalSelection: Equatable, Sendable {
         return Self(network: network, region: code, scenarioID: id, office: false)
     }
 
-    var usesMyIP: Bool { office || ["CN", "HK", "MO"].contains(region) }
-    var policyID: String { scenarioID + (usesMyIP ? "/myip" : "/preset") }
+    var usesProxyOverride: Bool { office || ["CN", "HK", "MO"].contains(region) }
+    var policyID: String { scenarioID + (usesProxyOverride ? "/proxy" : "/preset") }
     var reason: String {
         let source = office ? "公司 Wi-Fi" : (network.wifiScenario == nil ? "按地区" : "Wi-Fi 匹配")
         guard !region.isEmpty else { return source + " · 出口地区未知" }

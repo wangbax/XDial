@@ -1,22 +1,49 @@
 import SwiftUI
 
-private struct RouteGroup: Identifiable {
+struct RouteGroup: Identifiable {
     let name: String
     let index: Int?
-    let domains: [String]
-    let outbound: String
+    var domains: [DomainRoute]
+    var fallback: String?
     var id: String { name }
-    var label: String {
-        switch outbound {
-        case "local": "MyIP"
-        case "preset": "按场景"
-        default: "直连"
+
+    private var exits: [String] {
+        if let fallback { return [fallback] }
+        var result: [String] = []
+        for row in domains {
+            for exit in [row.outbound, row.alternative].compactMap({ $0 }) where !result.contains(exit) {
+                result.append(exit)
+            }
+        }
+        return result
+    }
+
+    var label: String { exits.map(DomainRoute.label).joined(separator: " / ") }
+    var badgeColor: Color { Self.color(for: exits.count == 1 ? exits.first : nil) }
+    var symbol: String {
+        guard exits.count == 1 else { return "arrow.triangle.branch" }
+        switch exits.first {
+        case "local": return "network"
+        case "vpn": return "lock.shield"
+        default: return exits.first?.hasPrefix("socks:") == true ? "network" : "arrow.up.right"
         }
     }
 
-    var icon: (String, Color) {
+    static func color(for exit: String?) -> Color {
+        switch exit {
+        case "local": XDialPalette.accent
+        case "vpn": XDialPalette.duration
+        case "direct": XDialPalette.download
+        default: exit?.hasPrefix("socks:") == true ? XDialPalette.accent : XDialPalette.textSecondary
+        }
+    }
+
+    var icon: (String, Color) { Self.icon(for: name) }
+
+    static func icon(for name: String) -> (String, Color) {
         switch name {
         case "OpenAI": ("atom", XDialPalette.accent)
+        case "ChatGPT": ("bubble.left.and.bubble.right.fill", XDialPalette.accent)
         case "Gemini": ("sparkle", XDialPalette.download)
         case "Claude": ("sun.max.fill", XDialPalette.duration)
         default: ("globe", XDialPalette.textSecondary)
@@ -27,292 +54,294 @@ private struct RouteGroup: Identifiable {
 struct LocalRoutes: View {
     @ObservedObject var model: LocalProxyModel
     let query: String
-    @State private var expanded: Set<String> = ["OpenAI", "Gemini"]
+    let showControls: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var expanded = Set<String>()
+    @State private var initialExpansion = true
     @State private var hovered: String?
+    @State private var copied: (domain: String, change: Int)?
 
     private var filter: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    private var groups: [RouteGroup] {
-        let automatic = model.mode == .automatic
-        guard model.usesAI || automatic, let scene = model.scene else { return [] }
-        var result: [RouteGroup] = []
-        for i in scene.bindings.indices {
-            guard let rule = model.profile.ruleSets.first(where: { $0.id == scene.bindings[i].ruleSetID }) else { continue }
-            let override = model.selection?.usesMyIP == true && ["Gemini", "Claude"].contains(rule.name)
-            result.append(RouteGroup(name: rule.name, index: i, domains: rule.domains,
-                                     outbound: automatic ? (override ? "local" : "preset") : scene.bindings[i].lineID))
+    static func groups(for model: LocalProxyModel) -> [RouteGroup] {
+        let proxyName = model.upstream?.name
+        if model.mode == .automatic {
+            guard let choice = model.selection, let scenario = model.currentScenario,
+                  let services = scenario.services else { return [] }
+            var result = services.enumerated().map { i, service in
+                RouteGroup(name: service.name, index: i,
+                           domains: service.routes(usesProxyOverride: choice.usesProxyOverride, proxyName: proxyName))
+            }
+            result.append(RouteGroup(name: "其他请求", index: nil, domains: [], fallback: scenario.defaultOutbound ?? ""))
+            return result
         }
-        if model.mode == .ai || automatic {
+        guard model.usesAI, let scene = model.scene else { return [] }
+        var result: [RouteGroup] = []
+        for (i, binding) in scene.bindings.enumerated() {
+            guard let rule = model.profile.ruleSets.first(where: { $0.id == binding.ruleSetID }) else { continue }
+            let exit = DomainRoute.displayExit(binding.lineID, proxyName: proxyName)
+            let rows = rule.domains.map { DomainRoute(domain: $0, outbound: exit) }
+            result.append(RouteGroup(name: rule.name, index: i, domains: rows))
+        }
+        let fallback = model.mode == .company ? model.currentScenario?.defaultOutbound : scene.defaultLineID
+        if let fallback {
             result.append(RouteGroup(name: "其他请求", index: nil, domains: [],
-                                     outbound: automatic ? "preset" : scene.defaultLineID))
+                                     fallback: DomainRoute.displayExit(fallback, proxyName: proxyName)))
         }
         return result
     }
 
     private func matching(_ group: RouteGroup) -> RouteGroup? {
-        let label = group.label
-        if filter.isEmpty || group.name.localizedCaseInsensitiveContains(filter)
-            || label.localizedCaseInsensitiveContains(filter) { return group }
-        let matches = group.domains.filter { $0.localizedCaseInsensitiveContains(filter) }
-        guard !matches.isEmpty else { return nil }
-        return RouteGroup(name: group.name, index: group.index, domains: matches, outbound: group.outbound)
+        if filter.isEmpty || group.name.localizedCaseInsensitiveContains(filter) { return group }
+        if group.domains.isEmpty { return group.label.localizedCaseInsensitiveContains(filter) ? group : nil }
+        var result = group
+        result.domains = group.domains.filter {
+            $0.domain.localizedCaseInsensitiveContains(filter) || $0.label.localizedCaseInsensitiveContains(filter)
+        }
+        return result.domains.isEmpty ? nil : result
     }
 
     var body: some View {
-        let rows = groups.compactMap(matching)
-        VStack(spacing: 0) {
-            if model.mode == .automatic {
-                automaticHeader
-            } else if model.mode == .company, model.includeAI, let scenario = model.currentScenario {
-                HStack(spacing: 10) {
-                    Image(systemName: "building.2").foregroundStyle(XDialPalette.accent)
-                    Text(scenario.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-                    Text("\(scenario.rules) 组场景规则").foregroundStyle(XDialPalette.textSecondary)
-                    Spacer()
-                    Text(scenario.vpn ? "公司 VPN" : "无需 VPN")
-                }.font(.callout).padding(14).background(XDialPalette.elevated)
-                LocalDivider()
-            }
+        VStack(spacing: 12) {
+            contextCard
             if model.mode == .automatic && model.selection == nil {
-                ContentUnavailableView("自动选场景", systemImage: "globe.asia.australia",
-                                       description: Text(model.surveyStatus))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.mode == .automatic && model.scene == nil && !model.needsUpstream {
-                ContentUnavailableView("使用原版场景规则", systemImage: "checkmark.circle",
-                                       description: Text("此地区无需额外的 MyIP 线路。"))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.mode == .myIP && !model.nodes.isEmpty {
+                DashboardEmpty(symbol: "globe.asia.australia", title: "自动选场景", detail: model.surveyStatus)
+                    .dashboardCard()
+            } else if model.mode == .automatic && model.currentScenario?.services == nil {
+                DashboardEmpty(symbol: "exclamationmark.triangle", title: "暂时无法读取域名规则", detail: "可在连接日志中查看实际出口。")
+                    .dashboardCard()
+            } else if model.mode == .globalProxy && !model.nodes.isEmpty {
                 let lines = model.nodes.filter {
                     filter.isEmpty || "\($0.name) \($0.socksServer):\($0.socksPort)".localizedCaseInsensitiveContains(filter)
                 }
-                choices("MyIP 线路", "进入 XDial 的所有请求都使用选中的 SOCKS5 线路。", choices: lines) { line in
+                choices("代理线路", items: lines) { line in
                     choiceRow(icon: "network", name: line.name,
                               detail: "\(line.socksServer):\(String(line.socksPort))", selected: model.selectedID == line.id) {
                         if !model.select(line) { model.message = "线路不可用。" }
                     }
                 }
             } else if !model.usesAI && model.mode == .company {
-                let scenarios = model.scenarios.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }
-                choices("公司场景", "流量按场景规则分流。开启「同时启用 AI 分流」可单独指定 AI 服务的出口。", choices: scenarios) { scenario in
-                    choiceRow(icon: scenario.vpn ? "lock.shield" : "building.2", name: scenario.name,
-                              detail: "\(scenario.rules) 组规则  ·  \(scenario.vpn ? "公司 VPN" : "无需 VPN")",
-                              selected: model.scenarioID == scenario.id) {
-                        model.scenarioID = scenario.id
+                let scenes = model.scenarios.filter { filter.isEmpty || $0.name.localizedCaseInsensitiveContains(filter) }
+                choices("公司场景", items: scenes) { scene in
+                    choiceRow(icon: scene.vpn ? "lock.shield" : "building.2", name: scene.name,
+                              detail: "\(scene.rules) 组规则  ·  默认\(DomainRoute.label(scene.defaultOutbound ?? ""))  ·  \(scene.vpn ? "需要 VPN" : "无需 VPN")",
+                              selected: model.scenarioID == scene.id) {
+                        model.chooseScenario(scene.id)
                     }
                 }
-            } else if model.scene == nil {
-                ContentUnavailableView("请选择 MyIP 线路", systemImage: "network",
-                                       description: Text("从网络控制中导入线路，或手动添加 SOCKS5。"))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.mode != .automatic && model.scene == nil {
+                DashboardEmpty(symbol: "network", title: "请选择代理线路", detail: "在「配置 → 代理线路」中添加或导入 SOCKS5 线路。")
+                    .dashboardCard()
             } else {
-                tableHeader(rows)
+                let rows = Self.groups(for: model).compactMap(matching)
                 if rows.isEmpty {
-                    ContentUnavailableView("没有匹配的规则", systemImage: "magnifyingglass",
-                                           description: Text("请尝试其他服务名、域名或出口。"))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    DashboardEmpty(symbol: "magnifyingglass", title: "没有匹配的规则", detail: "试试其他服务名、域名或出口。")
+                        .dashboardCard()
                 } else {
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(rows) { group in
-                                groupRow(group)
-                                if expanded.contains(group.id) || !filter.isEmpty {
-                                    ForEach(group.domains, id: \.self) { domain in
-                                        domainRow(domain, group)
-                                    }
-                                }
-                            }
+                    heading(rows)
+                    GeometryReader { bounds in
+                        ScrollView {
+                            VStack(spacing: 10) {
+                                ForEach(rows) { group in groupCard(group) }
+                            }.padding(.bottom, 6)
+                        }.onAppear {
+                            guard initialExpansion, filter.isEmpty else { return }
+                            initialExpansion = false
+                            if bounds.size.height >= 390 { expanded.insert("OpenAI") }
                         }
                     }
                 }
             }
         }
-    }
-
-    @ViewBuilder private var automaticHeader: some View {
-        if let selection = model.selection, let scenario = model.currentScenario {
-            HStack(spacing: 11) {
-                Image(systemName: selection.office ? "building.2" : "arrow.triangle.branch").font(.system(size: 16))
-                    .foregroundStyle(XDialPalette.accent).frame(width: 32, height: 32)
-                    .background(XDialPalette.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 7) {
-                        Text(scenario.name).fontWeight(.semibold).lineLimit(1)
-                        Text(scenario.vpn ? "公司 VPN" : "无需 VPN").font(.caption)
-                            .foregroundStyle(XDialPalette.textSecondary)
-                    }
-                    Text(selection.usesMyIP ? "Gemini 和 Claude 走 MyIP，其他请求按场景分流。" :
-                            "当前请求均按场景分流。公司 Wi-Fi 或中国大陆、港澳出口下，Gemini 和 Claude 走 MyIP。")
-                        .font(.callout).foregroundStyle(XDialPalette.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
-            }.padding(.horizontal, 14).padding(.vertical, 10).background(XDialPalette.elevated)
-            LocalDivider()
+        .task(id: copied?.change) {
+            guard copied != nil else { return }
+            do { try await Task.sleep(for: .seconds(1.4)) } catch { return }
+            copied = nil
         }
     }
 
-    private func choices<Item: Identifiable, Row: View>(_ title: String, _ explanation: String,
-        choices: [Item], @ViewBuilder row: @escaping (Item) -> Row) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text(title).fontWeight(.semibold)
-                Text("·  \(choices.count)").foregroundStyle(XDialPalette.textSecondary)
-                Spacer()
-            }.padding(14)
-            LocalDivider()
-            if choices.isEmpty {
-                ContentUnavailableView("没有匹配项", systemImage: "magnifyingglass")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    private var summary: String {
+        switch model.mode {
+        case .automatic:
+            guard model.selection != nil else { return "根据 Wi-Fi 和直连出口自动选择场景" }
+            if model.needsUpstream && model.upstream == nil { return "请先在「配置 → 代理线路」中添加 SOCKS5 线路。下方显示配置的出口。" }
+            let groups = Self.groups(for: model)
+            if groups.contains(where: { $0.domains.contains { $0.alternative != nil } }) {
+                return "展开查看域名出口和可能改道的条件。可在连接日志中核对实际出口。"
+            }
+            return groups.filter { $0.index != nil }.map { "\($0.name) → \($0.label)" }.joined(separator: "    ·    ")
+        case .ai:
+            guard let line = model.upstream else { return "可按服务选择直连或代理线路。" }
+            return "按服务选择直连或「\(line.name)」，未命中的请求使用默认规则。"
+        case .company:
+            let exit = DomainRoute.label(model.currentScenario?.defaultOutbound ?? "")
+            let policy = model.includeAI ? "AI 服务优先使用自选出口。" : "可在网络控制中开启 AI 分流。"
+            return "未命中规则时使用\(exit)。\(policy)"
+        case .globalProxy:
+            return "所有进入 XDial 的请求都使用选中的 SOCKS5 线路。"
+        }
+    }
+
+    private var contextCard: some View {
+        let scene = model.mode == .company || (model.mode == .automatic && model.selection != nil)
+            ? model.currentScenario : nil
+        return HStack(spacing: 14) {
+            DashboardIcon(symbol: model.selection?.office == true ? "building.2" : "arrow.triangle.branch", size: 44)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 9) {
+                    Text(scene?.name ?? model.mode.rawValue).font(.system(size: 16, weight: .bold)).lineLimit(1)
+                    if let scene {
+                        DashboardBadge(title: scene.vpn ? "公司 VPN" : "无需 VPN", color: XDialPalette.textSecondary)
+                    }
+                    if model.mode == .automatic { DashboardBadge(title: "自动匹配", symbol: "wand.and.stars") }
+                }
+                Text(summary).font(.system(size: 12)).foregroundStyle(XDialPalette.textSecondary)
+                    .lineLimit(2).help(summary)
+            }
+            Spacer(minLength: 4)
+            Button(action: showControls) {
+                Label("网络控制", systemImage: "slider.horizontal.3")
+            }.buttonStyle(LocalActionStyle())
+        }
+        .padding(.horizontal, 20).padding(.vertical, 14)
+        .background(alignment: .trailing) {
+            if model.mode == .automatic {
+                LocalRegionMap(region: "").equatable().frame(width: 260).padding(.trailing, 36).opacity(0.66)
+            }
+        }.dashboardCard()
+    }
+
+    private func choices<Item: Identifiable, Row: View>(_ title: String, items: [Item],
+                                                        @ViewBuilder row: @escaping (Item) -> Row) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("\(title)  ·  \(items.count)").font(.system(size: 13, weight: .semibold)).padding(.leading, 4)
+            if items.isEmpty {
+                DashboardEmpty(symbol: "magnifyingglass", title: "没有匹配项").dashboardCard()
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 0) { ForEach(choices, content: row) }
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 330), spacing: 12)], spacing: 12) {
+                        ForEach(items, content: row)
+                    }
                 }
             }
-            LocalDivider()
-            Text(explanation).font(.callout).foregroundStyle(XDialPalette.textSecondary).padding(14)
         }
     }
 
     private func choiceRow(icon: String, name: String, detail: String, selected: Bool,
                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: icon).frame(width: 26, height: 26)
-                    .background(XDialPalette.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
-                Text(name).fontWeight(.medium).foregroundStyle(XDialPalette.textPrimary)
+            HStack(spacing: 12) {
+                DashboardIcon(symbol: icon, color: selected ? XDialPalette.accent : XDialPalette.textSecondary)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(name).font(.system(size: 14, weight: .semibold)).help(name)
+                    Text(detail).font(.system(size: 12)).foregroundStyle(XDialPalette.textSecondary).help(detail)
+                }.lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Text(detail).font(.callout).foregroundStyle(XDialPalette.textSecondary)
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 17)).foregroundStyle(selected ? XDialPalette.selection : XDialPalette.divider)
             }
-            .lineLimit(1).truncationMode(.middle)
-            .foregroundStyle(selected ? XDialPalette.selection : XDialPalette.textSecondary)
-            .padding(.horizontal, 14).frame(height: 46)
-            .background(selected ? XDialPalette.selection.opacity(0.1) : XDialPalette.surface)
-            .overlay(alignment: .bottom) { LocalDivider() }.contentShape(Rectangle())
+            .padding(18).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).disabled(model.locked)
+        .buttonStyle(LocalPressStyle(scale: 0.985)).disabled(model.locked).dashboardCard()
+        .overlay { if selected { RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(XDialPalette.selection) } }
+        .interactionMotion(LocalMotion.release, value: selected)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func tableHeader(_ rows: [RouteGroup]) -> some View {
+    private func heading(_ rows: [RouteGroup]) -> some View {
         let ids = Set(rows.filter { !$0.domains.isEmpty }.map(\.id))
-        let domainCount = rows.reduce(0) { $0 + $1.domains.count }
-        return VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text("\(rows.count) 组规则").fontWeight(.semibold)
-                Text("·").foregroundStyle(XDialPalette.disabled)
-                Text("\(domainCount) 个域名").foregroundStyle(XDialPalette.textSecondary)
-                Spacer()
-                if !ids.isEmpty && filter.isEmpty {
-                    let all = ids.isSubset(of: expanded)
-                    Button {
-                        if all { expanded.removeAll() } else { expanded = ids }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: all ? "chevron.up.chevron.down" : "chevron.down.2")
-                            Text(all ? "全部折叠" : "全部展开")
-                        }.font(.system(size: 12)).foregroundStyle(XDialPalette.accent)
-                    }.buttonStyle(.plain)
-                }
-            }.frame(height: 36).padding(.horizontal, 14)
-            HStack(spacing: 0) {
-                Text("服务与域名")
-                Spacer()
-                Text("匹配方式").frame(width: 116, alignment: .leading)
-                Text("出口线路").frame(width: 135, alignment: .center)
-            }
-            .font(.system(size: 11, weight: .medium)).foregroundStyle(XDialPalette.textSecondary)
-            .padding(.leading, 14).padding(.trailing, 12).frame(height: 27)
-            LocalDivider()
-        }
-    }
-
-    private func groupRow(_ group: RouteGroup) -> some View {
-        let open = !filter.isEmpty || expanded.contains(group.id)
-        let isDefault = group.index == nil
-        return HStack(spacing: 0) {
-            Button {
-                if open { expanded.remove(group.id) } else { expanded.insert(group.id) }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: open ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .semibold)).frame(width: 11)
-                        .foregroundStyle(XDialPalette.textSecondary).opacity(isDefault || !filter.isEmpty ? 0 : 1)
-                    Image(systemName: group.icon.0).font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(group.icon.1).frame(width: 23, height: 23)
-                        .background(group.icon.1.opacity(0.11), in: RoundedRectangle(cornerRadius: 6))
-                    Text(group.name).fontWeight(.semibold)
-                    if !isDefault {
-                        Text("\(group.domains.count)").font(.system(size: 11, weight: .medium)).monospacedDigit()
-                            .foregroundStyle(XDialPalette.textSecondary)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(XDialPalette.divider.opacity(0.6), in: Capsule())
-                    }
-                    Spacer()
-                    Text(isDefault ? "默认规则" : "域名后缀")
-                        .font(.system(size: 12)).foregroundStyle(XDialPalette.textSecondary)
-                        .frame(width: 116, alignment: .leading)
-                }.frame(height: 36).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain).allowsHitTesting(!isDefault && filter.isEmpty)
-            .accessibilityLabel(isDefault ? group.name : (open ? "折叠 " : "展开 ") + group.name)
-            if model.locked || model.mode == .automatic {
-                let proxy = group.outbound == "local"
-                let color = proxy ? XDialPalette.upload : XDialPalette.accent
-                HStack(spacing: 4) {
-                    Image(systemName: proxy ? "network" : group.outbound == "preset" ? "arrow.triangle.branch" : "arrow.up.right")
-                    Text(group.label)
-                }
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(color).frame(width: 70, height: 22)
-                .background(color.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
-                .frame(width: 135)
-            } else {
-                LocalSegments(title: group.name, selection: model.route(group.index),
-                              choices: [("direct", "直连"), ("local", "MyIP")])
-                    .frame(width: 135)
-            }
-        }
-        .padding(.horizontal, 12)
-        .background(XDialPalette.elevated)
-        .overlay(alignment: .bottom) { LocalDivider() }
-    }
-
-    private func domainRow(_ domain: String, _ group: RouteGroup) -> some View {
-        let hover = domain == hovered
-        return HStack(spacing: 0) {
-            Image(systemName: "globe").foregroundStyle(XDialPalette.disabled).frame(width: 22)
-            Text(domain).textSelection(.enabled).lineLimit(1).truncationMode(.middle).help(domain)
-            Spacer(minLength: 5)
-            if hover {
+        let count = rows.reduce(0) { $0 + $1.domains.count }
+        return HStack(spacing: 8) {
+            Text("\(rows.count) 组规则").font(.system(size: 13, weight: .semibold))
+            Text("·  \(count) 个域名").foregroundStyle(XDialPalette.textSecondary)
+            Spacer()
+            if !ids.isEmpty && filter.isEmpty {
+                let all = ids.isSubset(of: expanded)
                 Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(domain, forType: .string)
+                    withAnimation(reduceMotion ? nil : LocalMotion.disclosure) {
+                        if all { expanded.removeAll() } else { expanded = ids }
+                    }
                 } label: {
-                    Image(systemName: "doc.on.doc").frame(width: 26, height: 24)
-                }.buttonStyle(.plain).help("复制域名").accessibilityLabel("复制 \(domain)")
-                .foregroundStyle(XDialPalette.accent).padding(.trailing, 8)
+                    Label(all ? "全部折叠" : "全部展开", systemImage: all ? "chevron.up" : "chevron.down")
+                        .foregroundStyle(XDialPalette.accent)
+                }.buttonStyle(LocalPressStyle())
             }
-            Text("域名后缀").frame(width: 116, alignment: .leading)
-                .foregroundStyle(XDialPalette.textSecondary)
-            Text(group.label).frame(width: 135)
-                .foregroundStyle(XDialPalette.textSecondary)
+        }.font(.system(size: 12, weight: .medium)).frame(height: 21).padding(.horizontal, 6)
+    }
+
+    private func toggle(_ id: String) {
+        withAnimation(reduceMotion ? nil : LocalMotion.disclosure) {
+            if !expanded.insert(id).inserted { expanded.remove(id) }
         }
-        .font(.system(size: 12))
-        .padding(.leading, 39).padding(.trailing, 12).frame(height: 26)
-        .background(hover ? XDialPalette.selection.opacity(0.1) : XDialPalette.surface)
-        .overlay(alignment: .bottom) { Rectangle().fill(XDialPalette.divider.opacity(0.48)).frame(height: 1) }
-        .overlay(alignment: .leading) {
-            if hover { Rectangle().fill(XDialPalette.selection).frame(width: 3) }
+    }
+
+    private func groupCard(_ group: RouteGroup) -> some View {
+        let open = !filter.isEmpty || expanded.contains(group.id)
+        let canExpand = !group.domains.isEmpty && filter.isEmpty
+        return VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Button { toggle(group.id) } label: {
+                    HStack(spacing: 13) {
+                        DashboardIcon(symbol: group.icon.0, color: group.icon.1)
+                        Text(group.name).font(.system(size: 15, weight: .semibold))
+                        Text(group.index == nil ? "未命中任何规则时" : "\(group.domains.count) 个域名后缀")
+                            .font(.system(size: 12)).foregroundStyle(XDialPalette.textSecondary)
+                        Spacer()
+                    }.frame(height: 62).contentShape(Rectangle())
+                }
+                .buttonStyle(LocalPressStyle(scale: 0.988)).allowsHitTesting(canExpand)
+                .accessibilityLabel(canExpand ? (open ? "折叠 " : "展开 ") + group.name : group.name)
+                if model.locked || model.mode == .automatic || (model.mode == .company && group.index == nil) {
+                    DashboardBadge(title: group.label, symbol: group.symbol, color: group.badgeColor)
+                        .frame(maxWidth: 240, alignment: .trailing).help(group.label)
+                } else {
+                    LocalSegments(title: group.name, selection: model.route(group.index),
+                                  choices: [("direct", "直连"), ("local", model.upstream?.name ?? "未选择代理")])
+                        .frame(width: 210)
+                }
+                if canExpand {
+                    LocalIconButton(symbol: "chevron.down",
+                                    label: (open ? "折叠 " : "展开 ") + group.name, rotation: open ? 180 : 0) {
+                        toggle(group.id)
+                    }.accessibilityHidden(true)
+                } else { Color.clear.frame(width: 28, height: 1) }
+            }
+            if open && !group.domains.isEmpty {
+                LocalDivider()
+                let wide = group.domains.contains { $0.alternative != nil || $0.domain.count > 30 || $0.label.count > 6 }
+                LazyVGrid(columns: [GridItem(wide ? .flexible() : .adaptive(minimum: 334), spacing: 14)], spacing: 5) {
+                    ForEach(group.domains) { route in domainRow(route) }
+                }.padding(.vertical, 12)
+                    .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: -6)))
+            }
+        }.clipped().padding(.horizontal, 18).dashboardCard()
+    }
+
+    private func domainRow(_ route: DomainRoute) -> some View {
+        let domain = route.domain
+        let hover = domain == hovered
+        func copy() {
+            NSPasteboard.general.clearContents()
+            if NSPasteboard.general.setString(domain, forType: .string) {
+                copied = (domain, NSPasteboard.general.changeCount)
+            }
         }
+        return HStack(spacing: 9) {
+            Image(systemName: "globe").foregroundStyle(XDialPalette.textSecondary)
+            Text(domain).textSelection(.enabled).lineLimit(1).truncationMode(.middle).help(domain)
+            Spacer(minLength: 3)
+            DashboardBadge(title: route.label, color: RouteGroup.color(for: route.outbound))
+                .frame(maxWidth: 260, alignment: .trailing).help(route.label)
+                .accessibilityLabel("\(domain) → \(route.label)")
+            LocalIconButton(symbol: copied?.domain == domain ? "checkmark" : "doc.on.doc", label: "复制 \(domain)", action: copy)
+        }
+        .font(.system(size: 12)).padding(.leading, 12).padding(.trailing, 4).frame(height: 34)
+        .background(hover ? XDialPalette.selection.opacity(0.08) : XDialPalette.elevated,
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .interactionMotion(LocalMotion.hover, value: hover)
         .onHover { inside in
             if inside { hovered = domain } else if hover { hovered = nil }
         }
-        .contextMenu {
-            Button("复制域名") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(domain, forType: .string)
-            }
-        }
+        .contextMenu { Button("复制域名", action: copy) }
     }
 }

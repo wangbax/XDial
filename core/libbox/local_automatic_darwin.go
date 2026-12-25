@@ -60,6 +60,10 @@ func ProbeLocalRegion(dnsJSON, underlay string) (string, error) {
 	return l.ProbeOutboundCountry("direct", 8000)
 }
 
+func automaticMyIPService(name string) bool {
+	return name == "Gemini" || name == "Claude"
+}
+
 // Rebuild from the SOCKS node, never from manual AI overrides. The absence
 // of a binding is significant: the company scenario decides that destination.
 func automaticOverlay(country, nodeJSON string, office bool) (string, error) {
@@ -88,7 +92,7 @@ func automaticOverlay(country, nodeJSON string, office bool) (string, error) {
 	ai.RuleSets = nil
 	ai.ActiveScenario().Bindings = nil
 	for _, rule := range rules {
-		if rule.Name != "Gemini" && rule.Name != "Claude" {
+		if !automaticMyIPService(rule.Name) {
 			continue
 		}
 		ai.RuleSets = append(ai.RuleSets, rule)
@@ -133,7 +137,7 @@ func StartAutomaticProxy(directory, scene, dnsJSON, country, nodeJSON, username,
 	if err != nil {
 		return nil, err
 	}
-	l := New(nil)
+	l := newLocalEngine()
 	l.platform.kernelRoutedUnderlay = true
 	if err = l.startLocalAutomatic(raw, vpn, username, password); err != nil {
 		return nil, err

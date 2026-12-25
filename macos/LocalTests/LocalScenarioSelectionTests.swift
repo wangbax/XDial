@@ -16,22 +16,46 @@ struct LocalScenarioSelectionTests {
         for code in ["CN", "cn", "HK", "MO"] {
             let selected = pick(code)!
             precondition(selected.scenarioID == (code.uppercased() == "CN" ? "mainland" : "hkmo"))
-            precondition(selected.usesMyIP && pick(code, "office")?.scenarioID == "office")
-            precondition(pick(code, "office")?.usesMyIP == true)
+            precondition(selected.usesProxyOverride && pick(code, "office")?.scenarioID == "office")
+            precondition(pick(code, "office")?.usesProxyOverride == true)
         }
         for code in ["SG", "JP", "US", "TW"] {
-            precondition(pick(code)?.scenarioID == "other" && pick(code)?.usesMyIP == false)
-            precondition(pick(code, "office")?.usesMyIP == true)
+            precondition(pick(code)?.scenarioID == "other" && pick(code)?.usesProxyOverride == false)
+            precondition(pick(code, "office")?.usesProxyOverride == true)
             precondition(pick(code, "office")?.office == true)
         }
         for code in [nil, "T1", "XX", "?", ""] as [String?] {
             precondition(pick(code) == nil)
-            precondition(pick(code, "office")?.usesMyIP == true && pick(code, "office")?.region == "")
+            precondition(pick(code, "office")?.usesProxyOverride == true && pick(code, "office")?.region == "")
+        }
+        let fixture = #"""
+        {"id":"office","name":"Example","vpn":false,"preferred":true,"rules":0,"defaultOutbound":"direct","services":[
+          {"name":"OpenAI","overrideMyIP":false,"domains":[{"domain":"openai.com","outbound":"direct"},{"domain":"chatgpt.com","outbound":"vpn"}]},
+          {"name":"Gemini","overrideMyIP":true,"domains":[{"domain":"gemini.google.com","outbound":"direct","alternative":"vpn"}]}
+        ]}
+        """#
+        let preview = try! JSONDecoder().decode(CompanyScenario.self, from: Data(fixture.utf8))
+        precondition(preview.defaultOutbound == "direct")
+        let services = preview.services!
+        precondition(services[0].routes(usesProxyOverride: true, proxyName: "亚洲一号").map(\.label) == ["直连", "公司 VPN"])
+        for code in ["CN", "HK", "MO", "SG"] {
+            let routes = services[1].routes(usesProxyOverride: pick(code)!.usesProxyOverride, proxyName: "亚洲一号")
+            if code == "SG" {
+                precondition(routes[0].label == "直连 · IP 等规则可改走公司 VPN")
+            } else {
+                precondition(routes[0].label == "亚洲一号" && routes[0].alternative == nil)
+            }
         }
         let office = pick("SG", "office")!
+        for name in ["东京 · 工作", "MyIP", "direct", "socks:test", "🚀 Backup"] {
+            let row = services[1].routes(usesProxyOverride: office.usesProxyOverride, proxyName: name)[0]
+            precondition(row.label == name && row.alternative == nil)
+        }
+        precondition(services[1].routes(usesProxyOverride: true, proxyName: nil)[0].label == "未选择代理")
+        precondition(DomainRoute.displayExit("socks:指定出口", proxyName: "其他出口") == "socks:指定出口")
         let abroad = pick("sg")!
-        precondition(office.region == "SG" && office.scenarioID == "office" && office.usesMyIP)
-        precondition(abroad.scenarioID == "other" && !abroad.usesMyIP && !abroad.office)
+        precondition(office.region == "SG" && office.scenarioID == "office" && office.usesProxyOverride)
+        precondition(abroad.scenarioID == "other" && !abroad.usesProxyOverride && !abroad.office)
         precondition(office.needsReload(from: abroad) && abroad.needsReload(from: office))
         precondition(!office.needsReload(from: pick("CN", "office")!))
         precondition(!office.needsReload(from: pick(nil, "office")!))
@@ -47,7 +71,7 @@ struct LocalScenarioSelectionTests {
         precondition(match("Guest", [ScenarioNetworkIdentity.key(path: nil, ssid: "Guest")]) == "guest")
         precondition(match("Away", [extra]) == nil && match(nil, [extra]) == nil)
         let guest = LocalNetwork(interface: "en0", dns: "[]", identity: "guest", wifiScenario: "guest")
-        precondition(LocalSelection.choose(network: guest, region: "SG", scenarios: rules)?.usesMyIP == false)
+        precondition(LocalSelection.choose(network: guest, region: "SG", scenarios: rules)?.usesProxyOverride == false)
         precondition(!pick("HK")!.needsReload(from: pick("MO")!))
         precondition(pick("SG", path: "new")!.needsReload(from: pick("SG")!))
         precondition(!pick("SG")!.needsReload(from: pick("JP")!))
