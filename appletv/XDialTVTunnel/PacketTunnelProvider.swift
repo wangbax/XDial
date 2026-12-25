@@ -338,7 +338,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         let engineToken = makeEngineToken()
         let cb = EngineCallback(provider: self, generation: generation, engineToken: engineToken)
         VPNClientIdentity.configure()
-        guard let lb = LibboxNew(cb) else {
+        #if os(iOS)
+        let recordUsage = MobileUsageStore.enabled
+        let instance = recordUsage ? LibboxNewWithLocalUsage(cb) : LibboxNew(cb)
+        #else
+        let instance = LibboxNew(cb)
+        #endif
+        guard let lb = instance else {
             let err = providerError(4, "LibboxNew 返回 nil")
             failAttempt(generation, error: err, diagnosticStage: "engine_create_failed")
             os_log("startTunnel: LibboxNew returned nil", log: log, type: .error)
@@ -359,6 +365,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             return
         }
 
+        #if os(iOS)
+        if recordUsage {
+            let timer = DispatchSource.makeTimerSource(queue: engineOperationQueue)
+            timer.schedule(deadline: .now() + 10, repeating: 10, leeway: .seconds(2))
+            timer.setEventHandler { [weak self, weak lb] in
+                guard let lb else { return }
+                self?.flushUsage(lb)
+            }
+            usageTimer = timer
+            timer.resume()
+        }
+        #endif
         // 3) 在默认路由切进当前 utun 之前先取得已有 Underlay，并持续监听系统路径变化。
         //    sing-box 官方 Apple 客户端也用 NWPathMonitor 驱动平台接口监控。
         do {
@@ -954,6 +972,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             dispatchPrecondition(condition: .onQueue(self.engineOperationQueue))
             if let engine {
                 try? engine.stop()
+                #if os(iOS)
+                if let timer = self.usageTimer {
+                    timer.cancel()
+                    self.usageTimer = nil
+                    self.flushUsage(engine)
+                }
+                #endif
             }
             settingsBarrier.wait()
             completion?.value()
@@ -961,6 +986,22 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     }
 
     #if os(iOS)
+    // The same serial queue owns setup, draining and teardown. Recording
+    // failures must never affect the tunnel or appear in network logs.
+    private var usageTimer: DispatchSourceTimer?
+
+    private func flushUsage(_ engine: LibboxLibbox) {
+        dispatchPrecondition(condition: .onQueue(engineOperationQueue))
+        let payload = engine.drainLocalUsage()
+        guard payload != "[]", MobileUsageStore.enabled else { return }
+        do {
+            let rows = try JSONDecoder().decode([UsageDelta].self, from: Data(payload.utf8))
+            try MobileUsageStore.open().append(rows)
+        } catch {
+            os_log("Local traffic statistics could not be saved", log: log, type: .error)
+        }
+    }
+
     private let activityUpdater = TunnelActivityUpdater()
     #endif
 
@@ -1315,6 +1356,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                 dataString: engine.routingProbeSnapshot()
             ))
 
+        #if os(iOS)
+        case "live-connections":
+            guard let session = obj["session"] as? String, UUID(uuidString: session) != nil,
+                  let enabled = obj["enabled"] as? Bool,
+                  let engine = currentEngine(), engine.isRunning() else {
+                completion.value(encodeResponse(ok: false))
+                return
+            }
+            completion.value(encodeResponse(ok: true, dataString: engine.connectionLog(session, enabled: enabled)))
+        #endif
         case "traffic-snapshot":
             // 全线路累计字节数，App 按相邻两次采样差值算实时速率。
             guard let engine = currentEngine(), engine.isRunning() else {

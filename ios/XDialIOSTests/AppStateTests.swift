@@ -3022,6 +3022,39 @@ final class AppStateTests: XCTestCase {
         XCTAssertTrue(app.activeConfigurationIssues.contains { $0.contains("订阅已删除") || $0.contains("deleted subscription") })
     }
 
+    func testSOCKSCredentialsPersistOnlyInVaultAndNotInExports() throws {
+        let persistence = makePersistence()
+        let app = AppState(engine: NoopTunnelEngine(), persistence: persistence)
+        let marker = UUID().uuidString
+        var line = Line(id: "custom", name: "Aurora", type: "socks", socksServer: "proxy.example.org")
+        XCTAssertTrue(app.isUsableRouteLine(line))
+        line.socksUsername = "  user-" + marker
+        XCTAssertFalse(app.isUsableRouteLine(line))
+        line.socksPassword = marker + "  "
+        XCTAssertTrue(app.isUsableRouteLine(line))
+        app.profile.lines.append(line)
+        XCTAssertTrue(app.save())
+        let data = try XCTUnwrap(persistence.defaults.data(forKey: persistence.profileKey))
+        let raw = String(decoding: data, as: UTF8.self)
+        XCTAssertFalse(raw.contains(marker))
+        XCTAssertFalse(raw.contains(line.socksServer))
+        let reloaded = AppState(engine: NoopTunnelEngine(), persistence: persistence)
+        XCTAssertEqual(reloaded.profile.lines.last, line)
+        let exported = try MobileConfigurationService.exportData(for: reloaded.profile)
+        XCTAssertFalse(String(decoding: exported, as: UTF8.self).contains(marker))
+        let imported = try MobileConfigurationService.importProfile(from: exported)
+        XCTAssertEqual(imported.lines.last?.type, "socks")
+        XCTAssertEqual(imported.lines.last?.socksPassword, "")
+        XCTAssertEqual(line.withoutConnectionSecrets().socksServer, "")
+        XCTAssertEqual(line.withoutConnectionSecrets().socksUsername, "")
+        XCTAssertEqual(line.withoutConnectionSecrets().socksPassword, "")
+        line.socksPassword = String(repeating: "好", count: 86)
+        XCTAssertFalse(app.isUsableRouteLine(line))
+        line.socksPassword = marker
+        line.socksPort = 65536
+        XCTAssertFalse(app.isUsableRouteLine(line))
+    }
+
     func testSaveKeepsRemoteAddressesOutOfUserDefaults() throws {
         let persistence = makePersistence()
         let app = AppState(engine: NoopTunnelEngine(), persistence: persistence)
@@ -4909,12 +4942,15 @@ final class DataUseNoticeTests: XCTestCase {
         XCTAssertFalse(manager.hasPendingAppUpdateRecovery)
     }
 
-    func testPublicBuildHasNoCompanyPresetAndNoRegionLookupClaim() {
+    func testPublicBuildHasNoCompanyPresetAndDisclosesOptionalRegionLookup() {
         let (app, _, _) = makeApp(makePersistence(accepted: true))
         XCTAssertFalse(app.hasCompanyPreset)
         let publicText = DataUseNotice.sections(isChinese: false, companyPreset: false).flatMap(\.points).joined()
         let companyText = DataUseNotice.sections(isChinese: false, companyPreset: true).flatMap(\.points).joined()
-        XCTAssertFalse(publicText.contains("gspe1-ssl.ls.apple.com"), "the public build never looks up the exit region")
+        XCTAssertTrue(publicText.contains("gspe1-ssl.ls.apple.com"))
+        XCTAssertTrue(publicText.contains("applicable region rules"))
+        XCTAssertTrue(publicText.contains("Domain statistics are off by default"))
+        XCTAssertTrue(publicText.contains("Manual AI tests"))
         XCTAssertTrue(companyText.contains("gspe1-ssl.ls.apple.com"))
         // Every third-party service the code contacts automatically is named.
         for service in ["1.1.1.1", "1.0.0.1", "www.apple.com", "223.5.5.5", "www.gstatic.com", "checkip.amazonaws.com", "GitHub"] {

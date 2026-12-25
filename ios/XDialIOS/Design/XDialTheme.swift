@@ -1,10 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// iOS 与 iPadOS 的颜色、圆角和通用样式。色值与 macOS 的 XDialBrandPalette 保持一致，
-/// 让图标、桌面版和移动端是同一套石青色系。
+/// iOS 与 iPadOS 的颜色、圆角和通用样式。强调色沿用 macOS 独立版，
+/// 让图标、桌面版和移动端是同一套青绿色系。
 enum XDialTheme {
-    static let canvas = dynamic(light: 0xE9EDEF, dark: 0x15181A)
+    static let canvas = dynamic(light: 0xF3F6F8, dark: 0x15181A)
     static let surface = dynamic(light: 0xFFFFFF, dark: 0x23272A)
     static let surfaceMuted = dynamic(light: 0xF3F5F6, dark: 0x1D2123)
     static let hairline = dynamic(light: 0xD3DADD, dark: 0x363C40)
@@ -13,16 +13,16 @@ enum XDialTheme {
     static let inkSecondary = dynamic(light: 0x5B676D, dark: 0x9BA6AB)
     static let inkTertiary = dynamic(light: 0x8D989D, dark: 0x6C777C)
 
-    static let accent = dynamic(light: 0x3F5C69, dark: 0xA2B3BC)
+    static let accent = dynamic(light: 0x007F79, dark: 0x63D6CB)
     /// 侧栏选中胶囊底色：明暗模式均保持深石青色，确保系统白色选中字形对比度充足。
-    static let sidebarSelection = dynamic(light: 0x3F5C69, dark: 0x3B5866)
-    static let success = dynamic(light: 0x2F7D57, dark: 0x6FCB9B)
+    static let sidebarSelection = dynamic(light: 0x007F79, dark: 0x3B5866)
+    static let success = dynamic(light: 0x007F79, dark: 0x6FCB9B)
     static let warning = dynamic(light: 0x9A6A16, dark: 0xE0B265)
     static let danger = dynamic(light: 0xA6453A, dark: 0xE79584)
 
     /// 拨号盘：盘面与指孔。
     static let dialFace = dynamic(light: 0xFFFFFF, dark: 0x2B3033)
-    static let dialInk = dynamic(light: 0x34464F, dark: 0xC9D3D8)
+    static let dialInk = dynamic(light: 0x175756, dark: 0xC9D3D8)
 
     static let cardRadius: CGFloat = 22
     static let controlRadius: CGFloat = 16

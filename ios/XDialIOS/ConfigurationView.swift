@@ -88,6 +88,7 @@ struct ConfigurationView: View {
         case .lines:
             Menu {
                 addLineButton(type: "vpn", name: "AnyConnect")
+                addLineButton(type: "socks", name: "SOCKS5")
                 addLineButton(type: "trojan", name: "Trojan")
                 addLineButton(type: "shadowsocks", name: "Shadowsocks")
                 addLineButton(type: "vmess", name: "VMess")
@@ -612,6 +613,28 @@ private struct LineEditorView: View {
                     .autocorrectionDisabled()
                 SecureField(app.tr("密码", "Password"), text: lineBinding(index, \.vpnPassword))
                     .textContentType(.password)
+            }
+        case "socks":
+            Section {
+                TextField(app.tr("服务器", "Server"), text: lineBinding(index, \.socksServer))
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("socks-server")
+                TextField(app.tr("端口", "Port"), value: lineBinding(index, \.socksPort),
+                          format: .number.grouping(.never))
+                    .keyboardType(.numberPad)
+                    .accessibilityIdentifier("socks-port")
+                TextField(app.tr("用户名", "Username"), text: lineBinding(index, \.socksUsername))
+                    .textContentType(.username)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField(app.tr("密码", "Password"), text: lineBinding(index, \.socksPassword))
+                    .textContentType(.password)
+            } header: {
+                Text("SOCKS5")
+            } footer: {
+                Text(app.tr("无需认证时，用户名和密码都留空。", "Leave both fields empty for anonymous access."))
             }
         case "trojan":
             Section("Trojan") {
@@ -2010,6 +2033,7 @@ func mobileLineTypeLabel(_ type: String) -> String {
     switch type {
     case "direct": return "Direct"
     case "vpn": return "AnyConnect"
+    case "socks": return "SOCKS5"
     case "trojan": return "Trojan"
     case "shadowsocks", "ss": return "Shadowsocks"
     case "vmess": return "VMess"

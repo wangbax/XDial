@@ -292,6 +292,7 @@ protocol TunnelManaging: AnyObject {
 
     /// 扩展内全线路累计上下行字节数；隧道未运行或不可读时返回 nil。
     func trafficTotals() async -> TrafficTotals?
+    func liveConnections(session: UUID, enabled: Bool) async -> String?
 
     /// 经 Direct 线路查到的网络出口地区（两位代码）。只在隧道运行时有意义：
     /// 连着时 App 自己的请求按场景分流、域名解析也归隧道，查不到本地网络的出口。
@@ -387,6 +388,7 @@ extension TunnelManaging {
     }
 
     func trafficTotals() async -> TrafficTotals? { nil }
+    func liveConnections(session: UUID, enabled: Bool) async -> String? { nil }
     func directExitCountry() async -> ExitCountryProbeResult {
         ExitCountryProbeResult(code: nil, failure: "VPN 扩展不可用")
     }
@@ -609,7 +611,7 @@ final class AppState: ObservableObject {
     /// 当前的「数据使用说明」版本。App Store 审核指南 5.4 要求 VPN App 在用户使用服务前
     /// 说明收集哪些数据、如何使用；用户确认之前不发起连接，也不做需要联网的自动判断。
     #if os(iOS)
-    static let dataUseNoticeVersion = 7 // 地点匹配扩展到系统接管的待命期间。
+    static let dataUseNoticeVersion = 8 // 本机域名统计、实时连接与手动 AI 测速。
     #else
     static let dataUseNoticeVersion = 5
     #endif
@@ -790,6 +792,11 @@ final class AppState: ObservableObject {
     func trafficTotals() async -> TrafficTotals? {
         guard isConnected, let tunnelManager else { return nil }
         return await tunnelManager.trafficTotals()
+    }
+
+    func liveConnections(session: UUID, enabled: Bool) async -> String? {
+        guard !enabled || (isConnected && dataUseNoticeAccepted) else { return nil }
+        return await tunnelManager?.liveConnections(session: session, enabled: enabled)
     }
 
     /// 首页「重新检测」：自检没通过但连接保留时，马上再测一次。
@@ -1032,6 +1039,16 @@ final class AppState: ObservableObject {
             }
             if line.vpnPassword.isEmpty {
                 issues.append(tr("缺少密码", "password is missing"))
+            }
+        case "socks":
+            if !LibboxValidSOCKSAddress(line.socksServer, line.socksPort) {
+                issues.append(tr("服务器或端口无效", "invalid server or port"))
+            }
+            if line.socksUsername.isEmpty != line.socksPassword.isEmpty {
+                issues.append(tr("用户名和密码须同时填写或留空", "provide both credentials or neither"))
+            }
+            if line.socksUsername.utf8.count > 255 || line.socksPassword.utf8.count > 255 {
+                issues.append(tr("用户名和密码各限 255 字节", "credentials are limited to 255 bytes each"))
             }
         case "trojan":
             if line.trojanServer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1861,6 +1878,8 @@ final class AppState: ObservableObject {
                 profile.lines[i].vpnServer = profile.lines[i].vpnServer.normalizedASCII()
                 profile.lines[i].vpnUsername = profile.lines[i].vpnUsername.normalizedASCII()
                 profile.lines[i].vpnPassword = profile.lines[i].vpnPassword.normalizedASCII()
+                profile.lines[i].socksServer = profile.lines[i].socksServer.normalizedASCII()
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
                 profile.lines[i].trojanServer = profile.lines[i].trojanServer.normalizedASCII()
                 profile.lines[i].trojanPassword = profile.lines[i].trojanPassword.normalizedASCII()
                 profile.lines[i].trojanSNI = profile.lines[i].trojanSNI.normalizedASCII()
@@ -2005,6 +2024,9 @@ final class AppState: ObservableObject {
             store(&line.vpnServer, key: Self.vaultKey(scope + ["vpn-server"]))
             store(&line.vpnUsername, key: Self.vaultKey(scope + ["vpn-username"]))
             store(&line.vpnPassword, key: Self.vaultKey(scope + ["vpn-password"]))
+            store(&line.socksServer, key: Self.vaultKey(scope + ["socks-server"]))
+            store(&line.socksUsername, key: Self.vaultKey(scope + ["socks-username"]))
+            store(&line.socksPassword, key: Self.vaultKey(scope + ["socks-password"]))
             store(&line.trojanServer, key: Self.vaultKey(scope + ["trojan-server"]))
             store(&line.trojanPassword, key: Self.vaultKey(scope + ["trojan"]))
             store(&line.trojanSNI, key: Self.vaultKey(scope + ["trojan-sni"]))
@@ -2258,6 +2280,7 @@ final class AppState: ObservableObject {
     private func containsSensitiveValues(_ profile: Profile) -> Bool {
         func lineContainsSensitiveValue(_ line: Line) -> Bool {
             !line.vpnServer.isEmpty || !line.vpnUsername.isEmpty || !line.vpnPassword.isEmpty
+                || !line.socksServer.isEmpty || !line.socksUsername.isEmpty || !line.socksPassword.isEmpty
                 || !line.trojanServer.isEmpty || !line.trojanPassword.isEmpty || !line.trojanSNI.isEmpty
                 || !line.ssServer.isEmpty || !line.ssPassword.isEmpty
                 || !line.vmessServer.isEmpty || !line.vmessUUID.isEmpty
@@ -2294,6 +2317,9 @@ final class AppState: ObservableObject {
             restore(&line.vpnServer, key: Self.vaultKey(scope + ["vpn-server"]))
             restore(&line.vpnUsername, key: Self.vaultKey(scope + ["vpn-username"]))
             restore(&line.vpnPassword, key: Self.vaultKey(scope + ["vpn-password"]))
+            restore(&line.socksServer, key: Self.vaultKey(scope + ["socks-server"]))
+            restore(&line.socksUsername, key: Self.vaultKey(scope + ["socks-username"]))
+            restore(&line.socksPassword, key: Self.vaultKey(scope + ["socks-password"]))
             restore(&line.trojanServer, key: Self.vaultKey(scope + ["trojan-server"]))
             restore(&line.trojanPassword, key: Self.vaultKey(scope + ["trojan"]))
             restore(&line.trojanSNI, key: Self.vaultKey(scope + ["trojan-sni"]))

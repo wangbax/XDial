@@ -23,7 +23,8 @@ import (
 type trafficCounter struct {
 	upload   atomic.Int64
 	download atomic.Int64
-	usage    *localUsage // nil outside the local desktop build
+	direct   atomic.Int64 // aggregate only, including when history is off
+	usage    *localUsage  // nil unless local history was explicitly enabled
 }
 
 var _ adapter.ConnectionTracker = (*trafficCounter)(nil)
@@ -32,6 +33,8 @@ func (c *trafficCounter) tracker(m adapter.InboundContext, out adapter.Outbound)
 	t := &trafficFlowTracker{counter: c}
 	if c.usage != nil {
 		t.key = usageDestination(m, out)
+	} else {
+		t.direct = out != nil && out.Tag() == "direct"
 	}
 	return t
 }
@@ -40,7 +43,7 @@ func (c *trafficCounter) RoutedConnection(
 	_ context.Context, conn net.Conn, m adapter.InboundContext, _ adapter.Rule, out adapter.Outbound,
 ) net.Conn {
 	// 入站侧 conn：读到的是客户端发出的上行，写回的是下行。
-	if c.usage == nil {
+	if c.usage == nil && (out == nil || out.Tag() != "direct") {
 		return bufio.NewInt64CounterConn(conn, []*atomic.Int64{&c.upload}, []*atomic.Int64{&c.download})
 	}
 	t := c.tracker(m, out)
@@ -50,7 +53,7 @@ func (c *trafficCounter) RoutedConnection(
 func (c *trafficCounter) RoutedPacketConnection(
 	_ context.Context, conn N.PacketConn, m adapter.InboundContext, _ adapter.Rule, out adapter.Outbound,
 ) N.PacketConn {
-	if c.usage == nil {
+	if c.usage == nil && (out == nil || out.Tag() != "direct") {
 		return bufio.NewInt64CounterPacketConn(conn, []*atomic.Int64{&c.upload}, nil, []*atomic.Int64{&c.download}, nil)
 	}
 	t := c.tracker(m, out)
@@ -66,12 +69,16 @@ func (c *trafficCounter) RoutedFlow(
 type trafficFlowTracker struct {
 	counter *trafficCounter
 	key     usageKey
+	direct  bool
 }
 
 var _ tun.FlowTracker = (*trafficFlowTracker)(nil)
 
 func (t *trafficFlowTracker) upload(n int64) {
 	t.counter.upload.Add(n)
+	if t.direct {
+		t.counter.direct.Add(n)
+	}
 	if t.counter.usage != nil {
 		t.counter.usage.add(t.key, n, 0)
 	}
@@ -79,6 +86,9 @@ func (t *trafficFlowTracker) upload(n int64) {
 
 func (t *trafficFlowTracker) download(n int64) {
 	t.counter.download.Add(n)
+	if t.direct {
+		t.counter.direct.Add(n)
+	}
 	if t.counter.usage != nil {
 		t.counter.usage.add(t.key, 0, n)
 	}
@@ -109,8 +119,10 @@ func (c *trafficCounter) snapshot() trafficTotals {
 func (l *Libbox) TrafficTotals() string {
 	totals := struct {
 		trafficTotals
-		Health string `json:"health,omitempty"`
+		DirectBytes int64  `json:"direct_bytes,omitempty"`
+		Health      string `json:"health,omitempty"`
 	}{trafficTotals: l.traffic.snapshot()}
+	totals.DirectBytes = l.traffic.direct.Load()
 	l.mu.Lock()
 	line := l.anyConnectLine
 	l.mu.Unlock()

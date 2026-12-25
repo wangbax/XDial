@@ -2501,7 +2501,7 @@ func buildNEScenarioRouteRules(
 		if routeRule == nil {
 			continue
 		}
-		if isConnectivityAcceptanceRuleSetID(ruleSet.ID) {
+		if IsConnectivityAcceptanceRuleSetID(ruleSet.ID) {
 			acceptanceRules = append(acceptanceRules, routeRule)
 			continue
 		}
@@ -2606,7 +2606,7 @@ func buildScenarioRouteRules(
 
 		routeRule := buildRouteRule(ruleSet, outTag)
 		if routeRule != nil {
-			if isConnectivityAcceptanceRuleSetID(ruleSet.ID) {
+			if IsConnectivityAcceptanceRuleSetID(ruleSet.ID) {
 				acceptanceRules = append(acceptanceRules, routeRule)
 			} else {
 				ordinaryRules = append(ordinaryRules, routeRule)
@@ -2617,7 +2617,7 @@ func buildScenarioRouteRules(
 	return acceptanceRules, ordinaryRules
 }
 
-func isConnectivityAcceptanceRuleSetID(id string) bool {
+func IsConnectivityAcceptanceRuleSetID(id string) bool {
 	return id == connectivityDirectRuleSetID || id == connectivityOutboundRuleSetID
 }
 

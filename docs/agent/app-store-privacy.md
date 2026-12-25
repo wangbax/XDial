@@ -9,8 +9,7 @@
 AnyConnect 网关额外发送平台标识。关闭时，UA 仍可包含系统名，DeviceType 和握手 XML 仍可包含
 设备类别。开关不控制这些字段，也不新增硬件型号或系统版本请求头。
 
-此次保留说明文案的修订，确认版本沿用 iOS / iPadOS 7、tvOS 5、macOS 5。
-已确认相应版本的用户无需因本次变更再次确认。首次使用的确认流程不变。
+iOS / iPadOS 的数据使用说明为第 8 版，覆盖手动 AI 测速、本机域名统计和实时连接日志。tvOS 与 macOS 均保留第 5 版。
 
 ## 自动访问的第三方服务
 
@@ -20,13 +19,17 @@ AnyConnect 网关额外发送平台标识。关闭时，UA 仍可包含系统名
 | 连通性检测 | `1.0.0.1/cdn-cgi/trace`、`1.1.1.1/cdn-cgi/trace`、`www.apple.com/library/test/success.html`；首个失败时 `223.5.5.5` | App | 每次连接与连接变差时 | `appletv/XDialTV/TunnelManager.swift`、`appletv/XDialTV/MobileProfile.swift` |
 | 节点测速 | `www.gstatic.com/generate_204`（或订阅指定） | 扩展 | 连接期间每 300 秒（自动选节点） | `core/config/generator.go` |
 | 出口地址 | `checkip.amazonaws.com`，其次 `1.1.1.1/cdn-cgi/trace` | 扩展 | 每次连接，按线路 | `core/libbox/libbox.go` |
-| 出口地区 | `gspe1-ssl.ls.apple.com/pep/gcc`，其次 Cloudflare trace | App / 扩展 | 仅当预置带 `region_scenarios`（公开版没有，不会发生） | `core/libbox/exit_country_probe.go`、`ios/XDialIOS/ScenarioAutoPilot.swift` |
+| 出口地区 | `gspe1-ssl.ls.apple.com/pep/gcc`，其次 Cloudflare trace | App / 扩展 | 仅当开启自动场景、存在适用的预置或自定义地区映射且未匹配地点或 Wi-Fi 时 | `core/libbox/exit_country_probe.go`、`ios/XDialIOS/ScenarioAutoPilot.swift` |
 | 规则文件 | 配置写明的地址（如 `raw.githubusercontent.com`） | App | 连接时缺少缓存才下载 | `core/libbox/configgen.go` |
 | 订阅 | 用户填写的地址 | App | 仅用户添加或刷新时 | `core/libbox/subscription.go` |
 
 对方都能看到设备的 IP 地址。DNS、连通性检测、节点测速、出口地址与出口地区这些固定服务的请求不带账号、密码或配置内容。
 规则文件与订阅按用户或服务提供方给出的地址原样请求：地址里的令牌、URL 账号密码会发给该地址的服务方
 （订阅见 `core/libbox/subscription.go`），说明文案要如实写出这一点。
+
+## 用户主动发起的 AI 测速
+
+断开隧道时，可手动对比直连与所选代理线路。主 App 向 `api.openai.com`、`chatgpt.com`、`generativelanguage.googleapis.com` 和 `api.anthropic.com` 的根地址发起 HTTPS 测试请求。服务看到对应出口 IP，测试不发送账号、API 密钥或对话。
 
 ## 发往用户自己的服务器
 
@@ -35,9 +38,11 @@ AnyConnect 网关额外发送平台标识。关闭时，UA 仍可包含系统名
 
 ## iCloud 同步的默认设置
 
-三端默认开启同步。每台设备在确认新版说明后开始，用户可在继续前或之后关闭，并保留已保存的关闭选择。开启时主 App 将配置、订阅地址、VPN 凭据、已保存的 Wi-Fi 匹配规则和偏好写入同一 Apple 账号的 CloudKit 私有数据库。运行日志、系统授权、当前网络观测和 Tailscale 节点身份保存在本机。
+三端默认开启同步。每台设备在确认新版说明后开始，用户可在继续前或之后关闭，并保留已保存的关闭选择。开启时主 App 将配置、订阅地址、VPN 和代理凭据、已保存的 Wi-Fi 匹配规则和偏好写入同一 Apple 账号的 CloudKit 私有数据库。运行日志、系统授权、当前网络观测和 Tailscale 节点身份保存在本机。
 
 ## 本机存储
+
+iOS 的地区映射覆盖只在本机生效。域名统计默认关闭。启用后扩展每约 10 秒把域名、出口类别、上下行字节数按小时汇总到本机 SQLite，停止时刷新剩余计数。未知域名合并统计，原始 IP 不写入统计表。目录排除备份，数据不参与配置同步。按存储上限移除旧数据，也可手动清除。实时日志独立于持久统计，只在打开日志时将最近 40 条的域名或 IP、端口、协议、规则序号、出口和建连结果暂存于内存，离开页面后清空。若宿主失联，日志最多保留 5 秒。
 
 账号与密码在钥匙串；Wi-Fi 名称只在本机比对场景。可选的地点场景请求使用期间定位授权，在 VPN 连接期间支持后台匹配，所存地点不随配置导出。单独开启后台网速也会请求使用期间定位授权，VPN 连接时使用后台定位来保持采样，无需保存地点。连接时间线与诊断（含出口 IP）在 App Group，
 只有用户导出或分享才离开设备；小组件、快捷指令、实时活动只显示连接状态和场景名；通知默认关闭、在本机产生。

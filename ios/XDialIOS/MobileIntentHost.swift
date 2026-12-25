@@ -17,7 +17,7 @@ enum MobileAppRuntime {
             var policy = ScenarioAutoPolicy.make(
                 profile: profile,
                 enabled: ScenarioAutoPilot.isAutoEnabled,
-                regionScenarios: MobileSeed.bundled?.regionScenarios ?? [:]
+                regionScenarios: MobileRegionMap.effective(for: profile)
             )
             policy.placeMatch = LocationScenarios.shared.currentMatch
             return policy
@@ -60,6 +60,7 @@ enum MobileAppRuntime {
             _ = persistence.clearForTesting()
             UserDefaults.standard.removeObject(forKey: "xdial.auto-scenario")
             UserDefaults.standard.removeObject(forKey: WiFiVPNModes.key)
+            UserDefaults.standard.removeObject(forKey: MobileRegionMap.storageKey)
             UserDefaults.standard.removeObject(forKey: ConnectionActivityController.preferenceKey)
             UserDefaults.standard.removeObject(forKey: ConnectionActivityController.backgroundSpeedKey)
         }

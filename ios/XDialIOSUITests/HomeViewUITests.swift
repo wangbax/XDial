@@ -5,6 +5,47 @@ import XCTest
 @MainActor
 final class HomeViewUITests: XCTestCase {
     #if targetEnvironment(simulator)
+    func testDashboardRoutesAndHistory() throws {
+        let app = launchApp(extraArguments: ["-XDialUITestingAI"])
+        let ai = app.buttons["dashboard-ai"]
+        XCTAssertTrue(ai.waitForExistence(timeout: 5))
+        attachScreenshot(named: "dashboard", app: app)
+        ai.tap()
+        let both = app.buttons["ai-both"]
+        XCTAssertTrue(both.waitForExistence(timeout: 3))
+        both.tap()
+        app.buttons["Aurora"].tap()
+        XCTAssertFalse(app.buttons["ai-route-OpenAI"].label.contains("Aurora"))
+        let gemini = app.buttons["ai-route-Gemini"]
+        scrollTo(gemini, in: app)
+        XCTAssertTrue(gemini.label.contains("Aurora"))
+        attachScreenshot(named: "ai", app: app)
+        app.buttons["dashboard-close"].tap()
+        app.buttons["dashboard-history"].tap()
+        XCTAssertTrue(app.switches["usage-enabled"].waitForExistence(timeout: 3))
+        attachScreenshot(named: "history", app: app)
+        app.buttons["usage-connections"].tap()
+        XCTAssertTrue(app.staticTexts["连接后可查看实际出口。"].waitForExistence(timeout: 3))
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["dashboard-close"].tap()
+        app.buttons["connection-toggle"].tap()
+        XCTAssertTrue(app.staticTexts["已连接"].waitForExistence(timeout: 6))
+        XCTAssertTrue(app.descendants(matching: .any)["traffic-rate"].waitForExistence(timeout: 3))
+        attachScreenshot(named: "session", app: app)
+    }
+
+    func testDashboardCreatesSOCKSLine() {
+        let app = launchApp()
+        let lines = app.buttons["dashboard-lines"]
+        XCTAssertTrue(lines.waitForExistence(timeout: 5))
+        lines.tap()
+        app.buttons["添加线路"].tap()
+        app.buttons["SOCKS5"].tap()
+        XCTAssertTrue(app.textFields["socks-server"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.textFields["socks-port"].exists)
+        XCTAssertTrue(app.secureTextFields.firstMatch.exists)
+    }
+
     func testIPhoneLandscapeSettingsStayNavigable() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
         let previousOrientation = XCUIDevice.shared.orientation
