@@ -130,12 +130,10 @@ enum DataUseNotice {
             t("规则和订阅：配置引用的规则文件（例如托管在 GitHub 上的地区规则）在缺少缓存时下载；订阅地址只在你添加或刷新订阅时访问。这些地址由你或你的服务提供方给出，地址里带的令牌、账号或密码会随请求发给该地址的服务方。",
               "Rules and subscriptions: rule files your configuration refers to (for example region rules hosted on GitHub) are downloaded when no cached copy exists; subscription addresses are fetched only when you add or refresh a subscription. These addresses come from you or your provider; any token, account or password in an address is sent to the service at that address."),
         ]
-        if companyPreset {
-            services.append(t(
-                "出口地区：按地区自动选场景时，向 Apple（gspe1-ssl.ls.apple.com）和 Cloudflare 查询当前网络出口所在的国家或地区，只用来选场景。",
-                "Exit region: when scenarios are chosen by region, XDial asks Apple (gspe1-ssl.ls.apple.com) and Cloudflare which country or region the current network exits in, only to pick the scenario."
-            ))
-        }
+        services.append(t(
+            "出口地区：仅在自动选择启用且有适用的地区规则时，才会向 Apple（gspe1-ssl.ls.apple.com）和 Cloudflare 查询出口地区，用于选场景和地图显示。",
+            "Exit region: only when automatic selection has applicable region rules can XDial query Apple (gspe1-ssl.ls.apple.com) and Cloudflare for scenario selection and the exit map."
+        ))
         services.append(t(
             "这些服务都会看到你的 IP 地址。发给 DNS 和各项检测、查询服务的请求不含你的账号、密码或配置内容。",
             "All of these services see your IP address. Requests to the DNS and the check and lookup services carry no account, password or configuration content."
@@ -157,10 +155,14 @@ enum DataUseNotice {
             ]),
             Section(title: t("自动访问的公共服务", "Public services XDial contacts"), symbol: "network", points: services),
             Section(title: t("数据存储与同步", "Storage and sync"), symbol: MobileDeviceCopy.storageSectionSymbol(isPad: isPad), points: [
-                t("iCloud 同步默认开启。确认本说明后，配置、已保存的 Wi-Fi 匹配规则、偏好、VPN 密码和订阅地址会同步到你的私人 iCloud，供同一 Apple 账号的设备使用。你可以在继续前或之后的设置中关闭同步。",
-                  "iCloud Sync is on by default. After you confirm this notice, XDial syncs configuration, saved Wi-Fi matching rules, preferences, VPN passwords and subscription URLs to your private iCloud for devices using the same Apple Account. You can turn sync off before continuing or later in Settings."),
+                t("iCloud 同步默认开启。确认本说明后，配置、已保存的 Wi-Fi 匹配规则、偏好、VPN 和代理凭据、订阅地址会同步到你的私人 iCloud，供同一 Apple 账号的设备使用。你可以在继续前或之后的设置中关闭同步。",
+                  "iCloud Sync is on by default. After you confirm this notice, XDial syncs configuration, saved Wi-Fi matching rules, preferences, VPN and proxy credentials, and subscription URLs to your private iCloud for devices using the same Apple Account. You can turn sync off before continuing or later in Settings."),
                 t("Wi-Fi 名称仅在本机匹配。若启用地点场景，连接 VPN 或等待自动连接期间会在后台比对已保存地点。若启用后台网速，XDial 会使用后台定位来持续采样网速。坐标仅用于本机匹配，不随配置导出。",
                   "Wi-Fi names are matched on device. If you enable location scenarios, XDial checks saved places in the background while connected or waiting to connect automatically. If you enable background speed updates, XDial uses background location to keep sampling network speeds. Coordinates are matched locally and excluded from configuration exports."),
+                t("按域名统计默认关闭。开启后，域名、出口类别及流量仅按小时汇总保存在本机，不参与 iCloud 同步，可在统计页清空。实时连接日志仅在查看时临时存放在内存中。",
+                  "Domain statistics are off by default. When enabled, hourly domain, route and traffic totals stay on this device, outside iCloud. You can clear them in Usage. Live connections are held temporarily in memory while viewing."),
+                t("手动发起 AI 测速时，直连和所选线路会向 OpenAI、Google 和 Anthropic 发送 HTTPS 测试请求，对方可看到相应的出口 IP。",
+                  "Manual AI tests send HTTPS requests to OpenAI, Google and Anthropic over direct and selected routes. These services can see the corresponding exit IPs."),
                 t("连接记录和诊断信息（含出口 IP 地址）保存在本机，只有你主动导出或分享时才会离开设备。",
                   "Connection history and diagnostics (including exit IP addresses) stay on the device and leave it only when you export or share them."),
             ]),

@@ -163,6 +163,9 @@ enum MobileConfigurationService {
         line.nativeOptions = nil
         line.vpnUsername = ""
         line.vpnPassword = ""
+        line.socksServer = removingURLCredentials(line.socksServer)
+        line.socksUsername = ""
+        line.socksPassword = ""
         line.trojanPassword = ""
         line.ssPassword = ""
         line.vmessUUID = ""
@@ -229,7 +232,7 @@ enum MobileConfigurationService {
         try validateIDs(profile.subscriptions.map(\.id), kind: "subscription")
 
         let supportedLineTypes: Set<String> = [
-            "direct", "vpn", "trojan", "shadowsocks", "ss", "vmess", "tailscale", "selector", "urltest", "anytls",
+            "direct", "vpn", "socks", "trojan", "shadowsocks", "ss", "vmess", "tailscale", "selector", "urltest", "anytls",
         ]
         let allLines = profile.lines + profile.subscriptions.flatMap(\.lines)
         if let unsupported = allLines.first(where: { !supportedLineTypes.contains($0.type) }) {
@@ -544,6 +547,7 @@ enum MobileDiagnosticsService {
             if let options = line.nativeOptions { collectOptions(options) }
             for value in [
                 line.vpnServer, line.vpnUsername, line.vpnPassword,
+                line.socksServer, line.socksUsername, line.socksPassword,
                 line.trojanServer, line.trojanPassword, line.trojanSNI,
                 line.ssServer, line.ssPassword,
                 line.vmessServer, line.vmessUUID,

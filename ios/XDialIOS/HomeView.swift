@@ -18,6 +18,8 @@ struct HomeView: View {
     @State private var tailscaleLoginError: String?
     @State private var lineHealth: LineHealth?
     @State private var trafficRate = TrafficRate.unavailable
+    @State private var traffic = LocalTraffic()
+    @State private var tool: DashboardTool?
     /// 按当前网络自动选场景；手动点了别的场景就关掉。
     @AppStorage("xdial.auto-scenario") private var autoScenario = true
     @State private var autoPilot = ScenarioAutoPilot()
@@ -41,6 +43,8 @@ struct HomeView: View {
             let cockpit = columns {
                 VStack(spacing: 22) {
                     hero(dialDiameter: layout.dialDiameter)
+                    MobileDashboard(traffic: traffic, rate: trafficRate,
+                                    scene: standbyScenario ?? app.activeScenario, tool: $tool)
 
                     if app.requiresUserAction {
                         tailscaleSignInCard
@@ -96,13 +100,38 @@ struct HomeView: View {
             }
             .background(background(glowHeight: layout.backgroundGlowHeight))
         }
+        .sheet(item: $tool, onDismiss: {
+            if autoScenario && !app.hasActiveTunnel { Task { await refreshAutoScenario() } }
+        }) { destination in
+            NavigationStack {
+                Group {
+                    switch destination {
+                    case .ai: MobileAIView(scenarioID: app.profile.activeScenarioID)
+                    case .history: MobileUsageView()
+                    case .lines: ConfigurationView()
+                    }
+                }
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(app.tr("完成", "Done")) { tool = nil }
+                            .accessibilityIdentifier("dashboard-close")
+                    }
+                }
+            }
+            .environmentObject(app)
+            .xdialPageSheet()
+        }
         .sheet(item: $signInLineID, onDismiss: connectIfRequested) { target in
             SignInSheet(lineID: target.id) {
                 connectAfterSignIn = true
             }
             .environmentObject(app)
         }
-        .sheet(isPresented: $showingSettings, onDismiss: { settingsStartsImport = false }) {
+        .sheet(isPresented: $showingSettings, onDismiss: {
+            settingsStartsImport = false
+            if autoScenario && !app.hasActiveTunnel { Task { await refreshAutoScenario() } }
+        }) {
             MobileSettingsView(startsImport: $settingsStartsImport)
                 .environmentObject(app)
                 .xdialPageSheet()
@@ -211,7 +240,7 @@ struct HomeView: View {
         let generation = autoPilot.networkGeneration
         let pick = await autoPilot.survey(
             scenarios: app.profile.scenarios,
-            regionScenarios: MobileSeed.bundled?.regionScenarios ?? [:],
+            regionScenarios: MobileRegionMap.effective(for: app.profile),
             exitCountryViaTunnel: exitCountryViaTunnel
         )
         guard !Task.isCancelled, generation == autoPilot.networkGeneration,
@@ -289,7 +318,7 @@ struct HomeView: View {
             }
             // 没有可用的地区对应表时不会查出口，只是当前 Wi-Fi 没有登记，不是识别失败。
             guard ScenarioAutoDecision.regionRulesApply(
-                regionScenarios: MobileSeed.bundled?.regionScenarios ?? [:],
+                regionScenarios: MobileRegionMap.effective(for: app.profile),
                 scenarioIDs: app.profile.scenarios.map(\.id)
             ) else {
                 return app.tr("当前网络没有对应场景，沿用所选场景", "No scenario matches this network. Keeping the selected scenario.")
@@ -506,30 +535,43 @@ struct HomeView: View {
             .accessibilityLabel(app.tr("设置", "Settings"))
             .accessibilityIdentifier("home-settings")
         }
-        .padding(.top, 24)
+        .padding(.top, 8)
+    }
+
+    private var directRegion: String {
+        guard autoScenario, case .country(let code) = currentPick?.reason else { return "" }
+        return code.uppercased()
     }
 
     private func hero(dialDiameter: CGFloat) -> some View {
-        VStack(spacing: 18) {
-            DialControl(
-                phase: app.onDemandStandby ? .connected : phase,
-                isDimmed: !app.onDemandStandby && isIdle && !app.canConnect && !app.activeScenarioNeedsSignIn,
-                connectedTint: app.onDemandStandby ? XDialTheme.accent : connectedTint,
-                diameter: dialDiameter,
-                action: dialTapped
-            )
-            .disabled(status == "disconnecting")
-            .accessibilityLabel(dialAccessibilityLabel)
-            .accessibilityIdentifier("connection-toggle")
-            .padding(.top, dialDiameter < 200 ? 10 : 26)
-            .padding(.bottom, dialDiameter < 200 ? 4 : 14)
+        let showsExit = app.isConnected && !directRegion.isEmpty
+        return VStack(spacing: 8) {
+            ZStack {
+                LocalRegionMap(region: showsExit ? directRegion : "",
+                               pulses: showsExit && traffic.region == directRegion ? traffic.pulses : [])
+                    .allowsHitTesting(false)
+                    .opacity(showsExit ? 1 : 0.88)
+                DialControl(
+                    phase: app.onDemandStandby ? .connected : phase,
+                    isDimmed: !app.onDemandStandby && isIdle && !app.canConnect && !app.activeScenarioNeedsSignIn,
+                    connectedTint: app.onDemandStandby ? XDialTheme.accent : connectedTint,
+                    diameter: showsExit ? 74 : min(154, dialDiameter),
+                    action: dialTapped
+                )
+                .disabled(status == "disconnecting")
+                .accessibilityLabel(dialAccessibilityLabel)
+                .accessibilityIdentifier("connection-toggle")
+                .frame(maxWidth: .infinity, alignment: showsExit ? .leading : .center)
+            }
+            .frame(height: min(180, dialDiameter + 8))
+            .animation(.smooth(duration: 0.3), value: showsExit)
 
             VStack(spacing: 6) {
                 Text(statusTitle)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
                     .minimumScaleFactor(0.75)
-                    .font(.system(size: 30, weight: .bold))
+                    .font(.system(size: 25, weight: .bold))
                     .foregroundStyle(XDialTheme.ink)
                     .contentTransition(.opacity)
                     .accessibilityIdentifier("home-status")
@@ -563,23 +605,16 @@ struct HomeView: View {
             }
             .animation(.smooth(duration: 0.3), value: statusTitle)
 
-            // 这一格高度固定，连接前后下面的卡片不会跳。
-            ZStack {
-                if app.isConnected {
-                    trafficRow
-                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
-                } else if isIdle, app.activeScenarioNeedsSignIn, let line = app.accountLine {
-                    Button {
-                        presentSignIn(line.id)
-                    } label: {
-                        Text(app.tr("登录\(displayName(line))", "Sign in to \(displayName(line))"))
-                    }
-                    .buttonStyle(XDialPrimaryButtonStyle())
-                    .transition(.opacity)
-                    .accessibilityIdentifier("home-sign-in")
+            if isIdle, app.activeScenarioNeedsSignIn, let line = app.accountLine {
+                Button {
+                    presentSignIn(line.id)
+                } label: {
+                    Text(app.tr("登录\(displayName(line))", "Sign in to \(displayName(line))"))
                 }
+                .buttonStyle(XDialPrimaryButtonStyle())
+                .transition(.opacity)
+                .accessibilityIdentifier("home-sign-in")
             }
-            .frame(height: 54)
         }
         .frame(maxWidth: .infinity)
         .animation(.smooth(duration: 0.35), value: app.isConnected)
@@ -619,7 +654,7 @@ struct HomeView: View {
         ZStack(alignment: .top) {
             XDialTheme.canvas
             LinearGradient(
-                colors: [phaseTint.opacity(0.16), phaseTint.opacity(0)],
+                colors: [phaseTint.opacity(0.09), phaseTint.opacity(0)],
                 startPoint: .top,
                 endPoint: .bottom
             )
@@ -652,6 +687,7 @@ struct HomeView: View {
         guard samplesTraffic else {
             lineHealth = nil
             trafficRate = .unavailable
+            traffic = LocalTraffic()
             return
         }
         var estimator = TrafficRateEstimator()
@@ -660,40 +696,16 @@ struct HomeView: View {
             guard !Task.isCancelled else { return }
             if let totals {
                 lineHealth = totals.health.flatMap(LineHealth.init(rawValue:))
+                traffic.sample(totals, at: ProcessInfo.processInfo.systemUptime,
+                               directBytes: totals.directBytes ?? 0, region: directRegion)
+            } else {
+                lineHealth = nil
+                traffic = LocalTraffic()
             }
             if let rate = estimator.update(totals, sampledAt: Date()) {
                 trafficRate = rate
             }
             try? await Task.sleep(for: .seconds(1))
-        }
-    }
-
-    private var trafficRow: some View {
-        let download = TrafficRate.format(trafficRate.downloadBytesPerSecond)
-        let upload = TrafficRate.format(trafficRate.uploadBytesPerSecond)
-        return HStack(spacing: 18) {
-            trafficMetric(symbol: "arrow.down", value: download)
-            trafficMetric(symbol: "arrow.up", value: upload)
-        }
-        .padding(.horizontal, 18)
-        .frame(height: 38)
-        .xdialGlass(in: Capsule(), fallback: XDialTheme.surface.opacity(0.7))
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(app.tr(
-            "下载 \(download)，上传 \(upload)",
-            "Download \(download), upload \(upload)"
-        ))
-        .accessibilityIdentifier("traffic-rate")
-    }
-
-    private func trafficMetric(symbol: String, value: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: symbol)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(XDialTheme.success)
-            Text(value)
-                .font(.system(.footnote, design: .rounded).monospacedDigit())
-                .foregroundStyle(XDialTheme.inkSecondary)
         }
     }
 
@@ -1228,6 +1240,7 @@ func lineSymbol(_ type: String) -> String {
     switch type {
     case "direct": return "arrow.right"
     case "vpn": return "building.2"
+    case "socks": return "point.3.filled.connected.trianglepath.dotted"
     case "tailscale": return "point.3.connected.trianglepath.dotted"
     default: return "network"
     }

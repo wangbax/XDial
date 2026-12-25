@@ -59,6 +59,8 @@ targets:
       - path: ../appletv/XDialTV/ConnectionTimeline.swift
       - path: ../apple/Notifications/ConnectionNotice.swift
       - path: XDialIOSTunnel/TunnelActivityUpdater.swift
+      - path: XDialIOSTunnel/MobileUsageStore.swift
+      - path: ../macos/Local/UsageDatabase.swift
       - path: XDialShared/XDialConnectionActivity.swift
       - path: XDialShared/XDialIdentity.swift
       - path: ../apple/Home/ScenarioSelectionPolicy.swift
@@ -152,6 +154,12 @@ targets:
     type: application
     platform: iOS
     sources:
+      - path: XDialIOSTunnel/MobileUsageStore.swift
+      - path: ../macos/Local/UsageDatabase.swift
+      - path: ../macos/Local/LocalRegionMap.swift
+      - path: ../macos/Local/LocalTraffic.swift
+      - path: ../macos/Local/WorldMap.json
+        buildPhase: resources
       - path: ../apple/ClientIdentity.swift
       - path: ../apple/Home
       - path: ../apple/Notifications

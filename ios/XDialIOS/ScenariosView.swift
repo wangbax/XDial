@@ -151,6 +151,11 @@ struct ScenarioDetailView: View {
                 .disabled(app.hasActiveTunnel || app.isBusy)
 
                 Section {
+                    NavigationLink {
+                        MobileRegionView()
+                    } label: {
+                        Label(app.tr("地区与自动场景", "Regions & automatic scenarios"), systemImage: "globe.asia.australia")
+                    }
                     WiFiNamesField(
                         placeholder: app.tr("Wi-Fi 名称", "Wi-Fi names"),
                         names: scenarioBinding(\.matchSSIDs, rendered: scenario.matchSSIDs)
@@ -170,6 +175,11 @@ struct ScenarioDetailView: View {
                 }
 
                 Section {
+                    NavigationLink {
+                        MobileAIView(scenarioID: scenarioID)
+                    } label: {
+                        Label(app.tr("AI 分流", "AI routing"), systemImage: "arrow.triangle.branch")
+                    }
                     if !scenario.matchOrder.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(app.tr("沿用原配置的匹配顺序", "Preserve Source Match Order"))

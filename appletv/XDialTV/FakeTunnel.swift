@@ -531,6 +531,14 @@ extension AppState {
         // 出口地址入口。仅测试进程注入，普通 Simulator 不会看到演示订阅。
         let isUITesting = ProcessInfo.processInfo.arguments.contains("-XDialUITesting")
             || ProcessInfo.processInfo.arguments.contains("-XDialUITestingReset")
+        #if os(iOS)
+        if isUITesting, ProcessInfo.processInfo.arguments.contains("-XDialUITestingAI"),
+           !profile.lines.contains(where: { $0.id == "demo-socks" }) {
+            profile.lines.append(Line(id: "demo-socks", name: "Aurora", type: "socks",
+                                      socksServer: "proxy.example.org"))
+            changed = true
+        }
+        #endif
         let testsOfflineTailscaleSetup = ProcessInfo.processInfo.arguments.contains(
             "-XDialUITestingOfflineTailscaleSetup"
         )

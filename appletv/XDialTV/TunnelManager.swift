@@ -235,7 +235,7 @@ struct TunnelAcceptancePlan: Codable, Sendable, Equatable {
             case "direct": return "direct"
             case "vpn": return "vpn"
             case "tailscale": return "tailscale-" + line.id
-            case "trojan", "shadowsocks", "ss", "vmess", "anytls", "selector", "urltest": return "proxy-" + line.id
+            case "socks", "trojan", "shadowsocks", "ss", "vmess", "anytls", "selector", "urltest": return "proxy-" + line.id
             default: return nil
             }
         }
@@ -673,11 +673,13 @@ struct ConfiguredDataPathResult: Sendable {
 /// 扩展 `traffic-snapshot` 的应答，对应 Go `Libbox.TrafficTotals`。
 /// 只单调递增；新一次隧道启动会从 0 重新计数。
 struct TrafficTotals: Decodable, Sendable, Equatable {
+    var directBytes: Int64? = nil
     let uploadBytes: Int64
     let downloadBytes: Int64
     var health: String? = nil
 
     enum CodingKeys: String, CodingKey {
+        case directBytes = "direct_bytes"
         case uploadBytes = "upload_bytes"
         case downloadBytes = "download_bytes"
         case health
@@ -3053,9 +3055,20 @@ final class TunnelManager: ObservableObject, TunnelManaging {
     }
 
     func trafficTotals() async -> TrafficTotals? {
-        guard let session = providerSession else { return nil }
         let request = Data("{\"cmd\":\"traffic-snapshot\"}".utf8)
-        let raw: String? = await withCheckedContinuation { continuation in
+        guard let raw = await readSnapshot(request) else { return nil }
+        return try? JSONDecoder().decode(TrafficTotals.self, from: Data(raw.utf8))
+    }
+
+    func liveConnections(session: UUID, enabled: Bool) async -> String? {
+        let payload: [String: Any] = ["cmd": "live-connections", "session": session.uuidString, "enabled": enabled]
+        guard let request = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+        return await readSnapshot(request)
+    }
+
+    private func readSnapshot(_ request: Data) async -> String? {
+        guard let session = providerSession else { return nil }
+        return await withCheckedContinuation { continuation in
             let oneShot = OneShotContinuation<String?>(continuation)
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2) {
                 oneShot.finish(nil)
@@ -3074,8 +3087,6 @@ final class TunnelManager: ObservableObject, TunnelManaging {
                 oneShot.finish(nil)
             }
         }
-        guard let raw, let data = raw.data(using: .utf8) else { return nil }
-        return try? JSONDecoder().decode(TrafficTotals.self, from: data)
     }
 
     func directExitCountry() async -> ExitCountryProbeResult {
@@ -4179,6 +4190,7 @@ final class TunnelManager: ObservableObject, TunnelManaging {
         }
         switch line.type {
         case "vpn": return line.vpnServer
+        case "socks": return line.socksServer
         case "trojan": return line.trojanServer
         case "shadowsocks", "ss": return line.ssServer
         case "vmess": return line.vmessServer

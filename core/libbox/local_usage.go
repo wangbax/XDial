@@ -5,17 +5,28 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sagernet/sing-box/adapter"
 )
 
-// Only the independent macOS app installs this buffer. The connection log
-// remains separate and its on-screen lifetime is unchanged.
+// NewWithLocalUsage opts in before the first connection. Engines created
+// through New never retain hostnames for history.
+func NewWithLocalUsage(cb Callback) *Libbox {
+	l := New(cb)
+	l.traffic.usage = &localUsage{direct: &l.traffic.direct}
+	return l
+}
+
+// DrainLocalUsage transfers only new payload bytes. Safe after Stop.
+func (l *Libbox) DrainLocalUsage() string { return l.traffic.usage.drain() }
+
+// Local history is separate from the on-screen connection log.
 type localUsage struct {
-	mu          sync.Mutex
-	pending     map[usageKey]trafficTotals
-	directBytes int64 // cumulative across history drains, only for the exit map
+	mu      sync.Mutex
+	pending map[usageKey]trafficTotals
+	direct  *atomic.Int64 // The same aggregate is available with or without history.
 }
 
 type usageKey struct {
@@ -38,7 +49,7 @@ func usageDestination(m adapter.InboundContext, out adapter.Outbound) usageKey {
 		case "proxy-local":
 			exit = "myip"
 		default:
-			if strings.HasPrefix(out.Tag(), "proxy-managed-") {
+			if strings.HasPrefix(out.Tag(), "proxy-") {
 				exit = "socks"
 			}
 		}
@@ -63,12 +74,12 @@ func (u *localUsage) add(key usageKey, up, down int64) {
 	if up <= 0 && down <= 0 {
 		return
 	}
+	if key.Exit == "direct" && u.direct != nil {
+		u.direct.Add(up + down)
+	}
 	key.Minute = time.Now().Unix() / 60
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if key.Exit == "direct" {
-		u.directBytes += up + down
-	}
 	if u.pending == nil {
 		u.pending = make(map[usageKey]trafficTotals)
 	}

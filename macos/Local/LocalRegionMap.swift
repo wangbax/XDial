@@ -121,7 +121,7 @@ struct LocalRegionMap: View, Equatable {
     var pulses: [LocalTraffic.Pulse] = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static func == (lhs: LocalRegionMap, rhs: LocalRegionMap) -> Bool {
+    nonisolated static func == (lhs: LocalRegionMap, rhs: LocalRegionMap) -> Bool {
         lhs.region == rhs.region && lhs.pulses == rhs.pulses
     }
 

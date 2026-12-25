@@ -64,6 +64,9 @@ extension Line {
         case "vpn":
             return !vpnUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 || !vpnPassword.isEmpty
+        case "socks":
+            return !socksServer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && (1...65535).contains(socksPort) && socksUsername.isEmpty == socksPassword.isEmpty
         case "trojan":
             return !trojanServer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 && !trojanPassword.isEmpty

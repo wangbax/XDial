@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,5 +137,17 @@ func socks5Connect(t *testing.T, conn net.Conn, target *net.TCPAddr) {
 	response := make([]byte, 10)
 	if _, err := io.ReadFull(conn, response); err != nil || response[1] != 0 {
 		t.Fatalf("socks connect reply %v: %v", response, err)
+	}
+}
+
+func TestMobileDirectRateDoesNotRequireDomainHistory(t *testing.T) {
+	l := New(nil)
+	for _, tag := range []string{"direct", "proxy-custom", "vpn"} {
+		flow := l.traffic.RoutedFlow(context.Background(), adapter.InboundContext{Domain: "site.example"}, nil, &routingProbeTestOutbound{tag: tag})
+		flow.CountForward(10)
+		flow.CountReverse(30)
+	}
+	if l.DrainLocalUsage() != "[]" || !strings.Contains(l.TrafficTotals(), "\"direct_bytes\":40") {
+		t.Fatal("unexpected domain retention or mixed exit counters")
 	}
 }
